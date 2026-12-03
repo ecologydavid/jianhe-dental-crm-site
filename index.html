@@ -950,11 +950,10 @@
                   <button type="button" @click="openT3ModalWithFilter(dashboardT3Tab)" class="btn btn-ghost btn-sm text-blue-700 hover:text-blue-800">全部名單</button>
                 </div>
                 <div class="px-5 pt-3.5">
-                  <div class="seg w-full flex-wrap [&>*]:flex-1 [&>*]:justify-center">
+                  <div class="seg w-full [&>*]:flex-1 [&>*]:justify-center">
                     <button type="button" @click="dashboardT3Tab = 'pending'" class="seg-btn" :class="{ 'is-active': dashboardT3Tab === 'pending' }">待發送 <span class="num">{{ pendingT3Count }}</span></button>
                     <button type="button" @click="dashboardT3Tab = 'upcoming'" class="seg-btn" :class="{ 'is-active': dashboardT3Tab === 'upcoming' }">即將到期 <span class="num">{{ upcomingT3Reminders.length }}</span></button>
-                    <button type="button" @click="dashboardT3Tab = 'sent'" class="seg-btn" :class="{ 'is-active': dashboardT3Tab === 'sent' }">已發送 <span class="num">{{ sentT3Reminders.length }}</span></button>
-                    <button type="button" @click="dashboardT3Tab = 'confirmed'" class="seg-btn" :class="{ 'is-active': dashboardT3Tab === 'confirmed' }">已確認 <span class="num">{{ confirmedT3Reminders.length }}</span></button>
+                    <button type="button" @click="dashboardT3Tab = 'done'" class="seg-btn" :class="{ 'is-active': dashboardT3Tab === 'done' }">已發送 <span class="num">{{ doneT3Reminders.length }}</span></button>
                   </div>
                 </div>
                 <ul class="divide-y divide-slate-100 max-h-[440px] overflow-y-auto">
@@ -973,11 +972,11 @@
                           <span v-for="alert in rem.medicalAlerts" :key="alert" class="chip chip-alert">{{ alert }}</span>
                         </div>
                       </div>
-                      <span class="chip flex-shrink-0" :class="rem.reminderDone ? getT3StatusInfo(rem).badge : rem.stageBadge">{{ rem.reminderDone ? getT3StatusInfo(rem).label : rem.stageLabel }}</span>
+                      <span class="chip flex-shrink-0" :class="rem.reminderDone ? 'chip-done' : rem.stageBadge">{{ rem.reminderDone ? '已發送' : rem.stageLabel }}</span>
                     </div>
                     <div class="flex items-center gap-1.5 mt-2.5">
                       <button type="button" @click="copyLineTemplate(rem)" class="btn btn-secondary btn-sm">複製 LINE 訊息</button>
-                      <button type="button" @click="toggleReminderStatus(rem)" class="btn btn-sm" :class="rem.reminderDone ? 'btn-ghost' : 'btn-primary'">{{ getT3StatusInfo(rem).action }}</button>
+                      <button type="button" @click="toggleReminderStatus(rem)" class="btn btn-sm" :class="rem.reminderDone ? 'btn-ghost' : 'btn-primary'">{{ rem.reminderDone ? '改回待發送' : '標記已發送' }}</button>
                     </div>
                     </div>
                   </li>
@@ -985,7 +984,7 @@
                     <button type="button" @click="openT3ModalWithFilter(dashboardT3Tab)" class="text-[13px] text-blue-700 hover:underline underline-offset-4">還有 {{ displayedDashboardT3List.length - 20 }} 筆，打開全部名單</button>
                   </li>
                 <li v-if="displayedDashboardT3List.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
-                    {{ dashboardT3Tab === 'pending' ? '沒有待發送的 T-3 提醒。' : dashboardT3Tab === 'upcoming' ? '接下來幾天沒有要發送的提醒。' : dashboardT3Tab === 'sent' ? '還沒有已發送的提醒。' : '還沒有已確認的提醒。' }}
+                    {{ dashboardT3Tab === 'pending' ? '沒有待發送的 T-3 提醒。' : dashboardT3Tab === 'upcoming' ? '接下來幾天沒有要發送的提醒。' : '還沒有已發送的提醒。' }}
                   </li>
                 </ul>
               </section>
@@ -1119,11 +1118,11 @@
                         :key="'t3_' + rem.id"
                         type="button"
                         @click.stop="openT3ModalWithReminder(rem)"
-                        class="calendar-t3 w-full text-left text-xs h-6 px-1.5 rounded-md transition-colors ring-1 ring-inset hover:brightness-95"
-                        :class="[getT3StatusInfo(rem).badge, { 'bell-muted': rem.reminderDone }]"
+                        class="calendar-t3 w-full text-left text-xs h-6 px-1.5 rounded-md transition-colors"
+                        :class="rem.reminderDone ? 'bell-muted text-slate-400 line-through hover:bg-slate-100' : 'text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200/70 hover:bg-amber-100'"
                         :style="{ '--bell-delay': (cell.dayNum % 5) * -.35 + 's' }"
-                        :title="`T-3 提醒：${rem.patientName}（${rem.date} ${rem.doctor}）${getT3StatusInfo(rem).label}`"
-                      ><reminder-bell :active="!rem.reminderDone"></reminder-bell><span>T-3 · {{ rem.patientName }}</span><span class="shrink-0">{{ getT3StatusInfo(rem).label }}</span></button>
+                        :title="`T-3 提醒：${rem.patientName}（${rem.date} ${rem.doctor}）${rem.reminderDone ? '已發送' : '待發送'}`"
+                      ><reminder-bell :active="!rem.reminderDone"></reminder-bell><span>T-3 · {{ rem.patientName }}</span></button>
                       <span v-if="(cell.t3Reminders || []).length > (calendarViewSpan === 'month' ? 2 : 4)" class="text-xs text-amber-800 px-1.5">另有 {{ cell.t3Reminders.length - (calendarViewSpan === 'month' ? 2 : 4) }} 則 T-3</span>
                     </template>
 
@@ -1818,10 +1817,10 @@
             <div class="flex items-center justify-between gap-3">
               <h4 class="section-title">治療計畫</h4>
               <span
-                v-if="selectedPatientT3Summary"
+                v-if="selectedPatient.reminderStatus"
                 class="chip h-7 px-2.5 text-[13px] gap-1.5"
-                :class="[selectedPatientT3Summary.badge, selectedPatientT3Summary.sent ? 'bell-muted' : '']"
-              ><reminder-bell :active="!selectedPatientT3Summary.sent"></reminder-bell>{{ selectedPatientT3Summary.label }}（{{ selectedPatientT3Summary.date }}）</span>
+                :class="String(selectedPatient.reminderStatus).includes('已') ? 'chip-done bell-muted' : 'chip-warn'"
+              ><reminder-bell :active="!String(selectedPatient.reminderStatus).includes('已')"></reminder-bell>{{ selectedPatient.reminderStatus }}（{{ selectedPatient.reminderLaunchDate || 'T-3' }}）</span>
             </div>
             <dl class="grid grid-cols-[6.5rem_1fr] gap-x-4 gap-y-3 items-baseline">
               <dt class="text-sm text-slate-500">總治療計畫</dt>
@@ -2022,18 +2021,17 @@
                   <span class="inline-flex items-center gap-2 text-sm" :class="app.reminderDone ? 'text-slate-600' : 'text-amber-900'">
                     <reminder-bell :active="!app.reminderDone" :style="{ '--bell-delay': appIdx * -0.7 + 's' }"></reminder-bell>
                     <span class="font-medium">T-3 提醒</span>
-                    <span class="num">{{ app.t3Date || getTMinus3Date(app.date) }}</span>
+                    <span class="num">{{ getTMinus3Date(app.date) }}</span>
                   </span>
                   <div class="flex items-center gap-1.5">
                     <button type="button" @click.stop="copyLineTemplateForApp(app, selectedPatient)" class="btn btn-ghost btn-sm">複製 LINE 訊息</button>
                     <button
                       type="button"
                       @click.stop="toggleReminderStatus(app)"
-                      class="chip h-7 px-2.5 text-[13px] cursor-pointer hover:brightness-95"
-                      :class="getT3StatusInfo(app).badge"
-                      :title="getT3StatusInfo(app).action"
-                      :aria-label="`T-3 提醒：${getT3StatusInfo(app).label}，${getT3StatusInfo(app).action}`"
-                    >{{ getT3StatusInfo(app).label }}</button>
+                      class="chip h-7 px-2.5 text-[13px] cursor-pointer"
+                      :class="app.reminderDone ? 'chip-done hover:bg-emerald-100' : 'bg-white text-amber-800 ring-amber-300 hover:bg-amber-100'"
+                      :title="app.reminderDone ? '已發送，點一下改回待發送' : '待發送，傳出後點一下標記已發送'"
+                    >{{ app.reminderDone ? '已發送' : '待發送' }}</button>
                   </div>
                 </div>
               </li>
@@ -2783,8 +2781,7 @@
               <button type="button" @click="t3ModalFilter = 'pending'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'pending' }">待發送 <span class="num">{{ pendingT3Count }}</span></button>
               <button type="button" @click="t3ModalFilter = 'today'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'today' }">今天 <span class="num">{{ todayT3Reminders.length }}</span></button>
               <button type="button" @click="t3ModalFilter = 'upcoming'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'upcoming' }">即將到期 <span class="num">{{ upcomingT3Reminders.length }}</span></button>
-              <button type="button" @click="t3ModalFilter = 'sent'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'sent' }">已發送 <span class="num">{{ sentT3Reminders.length }}</span></button>
-              <button type="button" @click="t3ModalFilter = 'confirmed'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'confirmed' }">已確認 <span class="num">{{ confirmedT3Reminders.length }}</span></button>
+              <button type="button" @click="t3ModalFilter = 'done'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'done' }">已發送 <span class="num">{{ doneT3Reminders.length }}</span></button>
               <button type="button" @click="t3ModalFilter = 'all'" class="seg-btn" :class="{ 'is-active': t3ModalFilter === 'all' }">全部 <span class="num">{{ allT3Reminders.length }}</span></button>
             </div>
             <span class="text-[13px] text-slate-500">基準日 <span class="num font-medium text-slate-800">{{ clinicToday }}</span></span>
@@ -2797,7 +2794,7 @@
                   <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <span class="text-base font-semibold text-slate-900">{{ rem.patientName }}</span>
                     <span v-if="rem.patientChartNo" class="num text-[13px] text-slate-500">{{ rem.patientChartNo }}</span>
-                    <span class="chip h-7 px-2.5 text-[13px]" :class="rem.reminderDone ? getT3StatusInfo(rem).badge : rem.stageBadge">{{ rem.reminderDone ? getT3StatusInfo(rem).label : rem.stageLabel }}</span>
+                    <span class="chip h-7 px-2.5 text-[13px]" :class="rem.reminderDone ? 'chip-done' : rem.stageBadge">{{ rem.reminderDone ? '已發送' : rem.stageLabel }}</span>
                     <button v-if="rem.patientId" type="button" @click="showT3ReminderModal = false; viewPatientDetail(rem.patientId)" class="btn btn-ghost btn-sm ml-auto -my-1 -mr-2">開啟資料夾</button>
                   </div>
                   <div class="space-y-1">
@@ -2834,11 +2831,11 @@
                   <reminder-bell :active="!rem.reminderDone" :style="{ '--bell-delay': remIdx * -0.7 + 's' }"></reminder-bell>
                   <span class="font-medium">T-3 提醒日</span>
                   <span class="num">{{ rem.t3Date }}</span>
-                  <span v-if="rem.reminderDone && rem.reminderSentAt" class="text-slate-600">· 已於 <span class="num">{{ formatReminderSentAt(rem.reminderSentAt) }}</span> 發送</span>
+                  <span v-if="rem.reminderSentAt" class="text-emerald-700">· 已於 <span class="num">{{ String(rem.reminderSentAt).slice(5, 16).replace('T', ' ') }}</span> 發送</span>
                 </span>
                 <div class="flex flex-wrap items-center gap-1.5">
                   <button type="button" @click="copyLineTemplate(rem)" class="btn btn-secondary btn-sm">複製 LINE 訊息</button>
-                  <button type="button" @click="toggleReminderStatus(rem)" class="btn btn-sm" :class="rem.reminderDone ? 'btn-ghost' : 'btn-primary'">{{ getT3StatusInfo(rem).action }}</button>
+                  <button type="button" @click="toggleReminderStatus(rem)" class="btn btn-sm" :class="rem.reminderDone ? 'btn-ghost' : 'btn-primary'">{{ rem.reminderDone ? '改回待發送' : '標記已發送' }}</button>
                 </div>
               </div>
             </li>
@@ -6511,30 +6508,6 @@
           return Math.round(diffTime / (1000 * 60 * 60 * 24));
         };
 
-        const t3StatusInfo = {
-          pending: { label: '待發送', action: '標記已發送', badge: 'chip-warn', next: 'sent' },
-          sent: { label: '已發送', action: '標記已確認', badge: 'chip-info', next: 'confirmed' },
-          confirmed: { label: '已確認', action: '改回待發送', badge: 'chip-done', next: 'pending' }
-        };
-        const getT3Status = (app) => {
-          if (!app.reminderDone) return 'pending';
-          return app.reminderConfirmed === true ? 'confirmed' : 'sent';
-        };
-        const getT3StatusInfo = (app) => t3StatusInfo[getT3Status(app)];
-
-        const reminderTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-          timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit',
-          hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-        });
-        const formatReminderSentAt = (value) => {
-          // 舊版用 UTC 儲存 YYYY-MM-DD HH:mm，沒有附上時區。
-          const timestamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value) ? value.replace(' ', 'T') + 'Z' : value;
-          const date = new Date(timestamp);
-          if (Number.isNaN(date.getTime())) return value;
-          const parts = Object.fromEntries(reminderTimeFormatter.formatToParts(date).map(part => [part.type, part.value]));
-          return `${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
-        };
-
         const getT3RemindersForDate = (dateKey) => {
           return appointments.value
             .filter(a => (a.t3Date || getTMinus3Date(a.date)) === dateKey)
@@ -6600,9 +6573,14 @@
         // 真正的到診日 - 3 天（今日已達提醒啟動日）
         const todayT3Reminders = computed(() => allT3Reminders.value.filter(r => r.stage === 'today'));
         const overdueT3Reminders = computed(() => allT3Reminders.value.filter(r => r.stage === 'overdue' && !r.reminderDone));
-        const upcomingT3Reminders = computed(() => allT3Reminders.value.filter(r => r.stage === 'upcoming' && !r.reminderDone));
-        const sentT3Reminders = computed(() => allT3Reminders.value.filter(r => getT3Status(r) === 'sent'));
-        const confirmedT3Reminders = computed(() => allT3Reminders.value.filter(r => getT3Status(r) === 'confirmed'));
+        const upcomingT3Reminders = computed(() => allT3Reminders.value.filter(r => r.stage === 'upcoming'));
+        // 已發送清單：依預定看診時間排序，距離時間越遠（越晚）的往上排列，距離時間越近（越早）的排在越下面
+        const doneT3Reminders = computed(() => {
+          return allT3Reminders.value
+            .filter(r => r.reminderDone)
+            .slice()
+            .sort((a, b) => (b.date + ' ' + (b.time || '')).localeCompare(a.date + ' ' + (a.time || '')));
+        });
 
         // 待處理名單：真正到達提醒啟動日（今日或逾期未發）且尚未標記完成的項目
         const pendingT3Reminders = computed(() => allT3Reminders.value.filter(r => (r.stage === 'today' || r.stage === 'overdue') && !r.reminderDone));
@@ -6617,8 +6595,7 @@
           let list = allT3Reminders.value;
           if (dashboardT3Tab.value === 'pending') list = pendingT3Reminders.value;
           else if (dashboardT3Tab.value === 'upcoming') list = upcomingT3Reminders.value;
-          else if (dashboardT3Tab.value === 'sent') list = sentT3Reminders.value;
-          else if (dashboardT3Tab.value === 'confirmed') list = confirmedT3Reminders.value;
+          else if (dashboardT3Tab.value === 'done') list = doneT3Reminders.value;
           return list.slice().sort(dashboardT3Tab.value === 'upcoming' ? compareAppDateTimeAsc : compareAppDateTimeDesc);
         });
 
@@ -6628,8 +6605,7 @@
           else if (t3ModalFilter.value === 'today') list = todayT3Reminders.value;
           else if (t3ModalFilter.value === 'overdue') list = overdueT3Reminders.value;
           else if (t3ModalFilter.value === 'upcoming') list = upcomingT3Reminders.value;
-          else if (t3ModalFilter.value === 'sent') list = sentT3Reminders.value;
-          else if (t3ModalFilter.value === 'confirmed') list = confirmedT3Reminders.value;
+          else if (t3ModalFilter.value === 'done') list = doneT3Reminders.value;
           return list.slice().sort(t3ModalFilter.value === 'upcoming' ? compareAppDateTimeAsc : compareAppDateTimeDesc);
         });
 
@@ -6962,27 +6938,20 @@
           copyLineTemplate(remObj);
         };
 
-        const resetT3Reminder = (app) => {
-          app.reminderDone = false;
-          app.reminderConfirmed = false;
-          app.reminderSentAt = null;
-        };
-
         const toggleReminderStatus = (appOrId) => {
           const appId = typeof appOrId === 'object' ? appOrId.id : appOrId;
           const target = appointments.value.find(a => a.id === appId);
-          if (!target) return;
+          if (target) {
+            target.reminderDone = !target.reminderDone;
+            target.reminderSentAt = target.reminderDone 
+              ? new Date().toISOString().slice(0, 16).replace('T', ' ') 
+              : null;
+            saveToStorage();
 
-          const next = getT3StatusInfo(target).next;
-          if (next === 'pending') {
-            resetT3Reminder(target);
-          } else {
-            target.reminderDone = true;
-            target.reminderConfirmed = next === 'confirmed';
-            if (next === 'sent') target.reminderSentAt = new Date().toISOString();
+            notify(target.reminderDone 
+              ? `已標記【${target.patientName}】的 T-3 提醒標記為已發送` 
+              : `已將【${target.patientName}】的 T-3 提醒改回待發送`, 3000);
           }
-          saveToStorage();
-          notify(`【${target.patientName}】的 T-3 提醒已更新為「${t3StatusInfo[next].label}」`, 3000);
         };
 
         const openT3ModalWithFilter = (filterType) => {
@@ -7187,18 +7156,6 @@
             .filter(a => a.patientId === patientId || String(a.patientId) === String(patientId))
             .sort((a, b) => (b.date + ' ' + (b.time || '')).localeCompare(a.date + ' ' + (a.time || '')));
         };
-
-        const selectedPatientT3Summary = computed(() => {
-          const patient = selectedPatient.value;
-          if (!patient?.reminderStatus) return null;
-          const apps = getPatientAppointments(patient.id);
-          const app = apps.slice().reverse().find(a => a.date >= clinicToday.value) || apps[0];
-          if (app) {
-            return { ...getT3StatusInfo(app), sent: app.reminderDone, date: app.t3Date || getTMinus3Date(app.date) };
-          }
-          const sent = String(patient.reminderStatus).includes('已');
-          return { label: patient.reminderStatus, sent, badge: sent ? 'chip-info' : 'chip-warn', date: patient.reminderLaunchDate || 'T-3' };
-        });
 
         // 病患名單依病歷號嚴格自然排序與唯一去重 (供約診選單等臨床場景使用)
         const patientsSortedByChartNo = computed(() => {
@@ -8010,7 +7967,6 @@
             notes: newAppointmentForm.value.notes,
             t3Date: getTMinus3Date(newAppointmentForm.value.date),
             reminderDone: false,
-            reminderConfirmed: false,
             reminderSentAt: null
           };
 
@@ -8164,7 +8120,10 @@
           app.t3Date = newT3;
 
           // 3. 若日期變更，自動重設 T-3 提醒發送狀態，確保新時段能如期發送術前提醒
-          if (oldDate !== form.date) resetT3Reminder(app);
+          if (oldDate !== form.date) {
+            app.reminderDone = false;
+            app.reminderSentAt = null;
+          }
 
           // 4. 寫入本機儲存並同步至雲端 (Supabase)
           saveToStorage();
@@ -9354,7 +9313,6 @@
             if (app && app.date !== targetDateStr) {
               app.date = targetDateStr;
               app.t3Date = getTMinus3Date(targetDateStr);
-              resetT3Reminder(app);
               saveToStorage();
               notify(`已將【${app.patientName}】約診排程調整至 ${targetDateStr}`, 3000);
             }
@@ -9692,13 +9650,9 @@
           todayT3Reminders,
           overdueT3Reminders,
           upcomingT3Reminders,
-          sentT3Reminders,
-          confirmedT3Reminders,
+          doneT3Reminders,
           displayedDashboardT3List,
           displayedModalT3List,
-          getT3StatusInfo,
-          formatReminderSentAt,
-          selectedPatientT3Summary,
           generateLineTemplate,
           copyLineTemplate,
           copyLineTemplateForApp,
