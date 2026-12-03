@@ -705,8 +705,8 @@
           <button v-if="pendingT3Count > 0 && showT3TopBanner" type="button" @click="openReminderCenter('t3', 'pending')" class="hover:text-slate-900 hover:underline underline-offset-4 decoration-amber-400" title="看診日前 3 天發送術前衛教、特殊用藥叮嚀與出席確認">
             T-3 術前提醒 <span class="num font-semibold text-slate-900">{{ pendingT3Count }}</span> 位待發送
           </button><span v-if="(pendingT3Count > 0 && showT3TopBanner) && ((todayFollowupPendingCount > 0 && showTodayFollowupBanner) || (todayReschedulePendingCount > 0 && showTodayRescheduleBanner))" aria-hidden="true" class="text-slate-500 mr-1.5">，</span>
-          <button v-if="todayFollowupPendingCount > 0 && showTodayFollowupBanner" type="button" @click="openReminderCenter('followup', 'pending')" class="hover:text-slate-900 hover:underline underline-offset-4 decoration-amber-400" title="到診後還沒預約下次的紀錄">
-            後續預約 <span class="num font-semibold text-slate-900">{{ todayFollowupPendingCount }}</span> 筆待約下次
+          <button v-if="todayFollowupPendingCount > 0 && showTodayFollowupBanner" type="button" @click="openReminderCenter('followup')" class="hover:text-slate-900 hover:underline underline-offset-4 decoration-amber-400" title="到診後還沒預約下次的病患">
+            後續預約 <span class="num font-semibold text-slate-900">{{ todayFollowupPendingCount }}</span> 位待約下次
           </button><span v-if="(todayFollowupPendingCount > 0 && showTodayFollowupBanner) && (todayReschedulePendingCount > 0 && showTodayRescheduleBanner)" aria-hidden="true" class="text-slate-500 mr-1.5">，</span>
           <button v-if="todayReschedulePendingCount > 0 && showTodayRescheduleBanner" type="button" @click="openReminderCenter('reschedule')" class="hover:text-slate-900 hover:underline underline-offset-4 decoration-amber-400" title="未報到、需要聯繫改約的病患">
             須改約 <span class="num font-semibold text-slate-900">{{ todayReschedulePendingCount }}</span> 位未報到
@@ -853,14 +853,14 @@
                 <!-- 後續預約 -->
                 <section v-if="isSectionVisible('dashboardNextVisit')" class="panel overflow-hidden" :class="!isSectionVisible('dashboardReschedule') ? 'md:col-span-2' : ''">
                   <div class="flex items-center justify-between gap-3 px-5 h-[52px] border-b border-slate-200">
-                    <h3 class="section-title flex items-center gap-2" title="逐筆顯示到診紀錄與已預約的時段"><reminder-bell :active="todayFollowupPendingCount > 0"></reminder-bell>後續預約</h3>
+                    <h3 class="section-title flex items-center gap-2" title="到診後還沒約下次的病患"><reminder-bell :active="todayFollowupPendingCount > 0"></reminder-bell>後續預約</h3>
                     <button type="button" @click="openReminderCenter('followup', dashboardFollowupTab)" class="btn btn-ghost btn-sm text-blue-700 hover:text-blue-800">全部名單</button>
                   </div>
                   <div class="px-5 pt-3.5">
                     <div class="seg w-full [&>*]:flex-1 [&>*]:justify-center">
                       <button type="button" @click="dashboardFollowupTab = 'pending'" class="seg-btn" :class="{ 'is-active': dashboardFollowupTab === 'pending' }">待約下次 <span class="num">{{ todayFollowupPendingCount }}</span></button>
-                      <button type="button" @click="dashboardFollowupTab = 'done'" class="seg-btn" :class="{ 'is-active': dashboardFollowupTab === 'done' }" title="包含已預約的時段與已處理的到診紀錄">已處理 <span class="num">{{ todayFollowupDoneCount }}</span></button>
-                      <button type="button" @click="dashboardFollowupTab = 'all'" class="seg-btn" :class="{ 'is-active': dashboardFollowupTab === 'all' }">全部約診 <span class="num">{{ todayFollowupCount }}</span></button>
+                      <button type="button" @click="dashboardFollowupTab = 'done'" class="seg-btn" :class="{ 'is-active': dashboardFollowupTab === 'done' }">已處理 <span class="num">{{ todayFollowupDoneCount }}</span></button>
+                      <button type="button" @click="dashboardFollowupTab = 'all'" class="seg-btn" :class="{ 'is-active': dashboardFollowupTab === 'all' }">全部到診 <span class="num">{{ todayFollowupReminders.length }}</span></button>
                     </div>
                   </div>
                   <ul class="divide-y divide-slate-100 max-h-[440px] overflow-y-auto">
@@ -874,12 +874,12 @@
                               <span v-else class="font-medium text-slate-900 truncate">{{ rem.patientName }}</span>
                               <span v-if="rem.patientChartNo" class="num text-xs text-slate-500">{{ rem.patientChartNo }}</span>
                             </div>
-                            <div class="text-[13px] text-slate-500 mt-0.5 truncate">{{ rem.isScheduled ? '約診' : '到診' }} <span class="num">{{ rem.date.slice(5).replace('-', '/') }} {{ rem.time }}</span> · <doctor-tag :name="rem.doctor"></doctor-tag> · {{ rem.treatmentItemsText }}</div>
+                            <div class="text-[13px] text-slate-500 mt-0.5 truncate">到診 <span class="num">{{ rem.date.slice(5).replace('-', '/') }} {{ rem.time }}</span> · <doctor-tag :name="rem.doctor"></doctor-tag> · {{ rem.treatmentItemsText }}</div>
                             <div v-if="rem.nextAppInfo" class="text-[13px] text-emerald-700 mt-0.5 truncate">下次約診 <span class="num">{{ rem.nextAppInfo }}</span></div>
                           </div>
-                          <span class="chip flex-shrink-0" :class="rem.followupBadge">{{ rem.followupLabel }}</span>
+                          <span class="chip flex-shrink-0" :class="rem.followupDone ? 'chip-done' : 'chip-warn'">{{ rem.followupDone ? (rem.hasNextApp ? '已排下次' : '已處理') : '待約下次' }}</span>
                         </div>
-                        <div v-if="!rem.isScheduled" class="flex flex-wrap items-center gap-1.5 mt-2.5">
+                        <div class="flex flex-wrap items-center gap-1.5 mt-2.5">
                           <button v-if="!rem.followupDone" type="button" @click="scheduleNextAppointmentFor(rem)" class="btn btn-primary btn-sm">安排下次約診</button>
                           <button type="button" @click="copyTodayFollowupLineTemplate(rem)" class="btn btn-secondary btn-sm">複製 LINE 訊息</button>
                           <button type="button" @click="toggleTodayFollowupDone(rem)" class="btn btn-ghost btn-sm">{{ rem.followupDone ? '改回待處理' : '標記已處理' }}</button>
@@ -890,7 +890,7 @@
                       <button type="button" @click="openReminderCenter('followup', dashboardFollowupTab)" class="text-[13px] text-blue-700 hover:underline underline-offset-4">還有 {{ displayedDashboardFollowupList.length - 20 }} 筆，打開全部名單</button>
                     </li>
                     <li v-if="displayedDashboardFollowupList.length === 0" class="px-5 py-10 text-center text-sm text-slate-500">
-                      {{ dashboardFollowupTab === 'pending' ? '沒有待約下次的到診紀錄。' : dashboardFollowupTab === 'done' ? '沒有已預約或已處理的紀錄。' : '沒有約診紀錄。' }}
+                      {{ dashboardFollowupTab === 'pending' ? '到診的病患都已排好下次約診。' : dashboardFollowupTab === 'done' ? '還沒有處理過的後續預約。' : '還沒有到診紀錄。' }}
                     </li>
                   </ul>
                 </section>
@@ -2756,7 +2756,7 @@
             <div>
               <h3 id="reminder-center-title" class="modal-title"><reminder-bell :active="pendingT3Count + todayFollowupPendingCount + todayReschedulePendingCount > 0"></reminder-bell>提醒</h3>
               <p class="text-[13px] text-slate-600 mt-1">
-                {{ reminderCenterTab === 't3' ? '看診日前 3 天發送術前衛教、特殊用藥叮嚀與出席確認。' : (reminderCenterTab === 'followup' ? '每筆約診分開顯示，包含到診紀錄與已預約的時段。' : '未報到、需要聯繫重新安排的病患，列到今天為止。') }}
+                {{ reminderCenterTab === 't3' ? '看診日前 3 天發送術前衛教、特殊用藥叮嚀與出席確認。' : (reminderCenterTab === 'followup' ? '到診後還沒約下次的病患，列到今天為止。' : '未報到、需要聯繫重新安排的病患，列到今天為止。') }}
               </p>
             </div>
             <button type="button" @click="closeReminderCenter()" class="btn btn-ghost btn-icon" title="關閉" aria-label="關閉提醒">
@@ -2856,8 +2856,8 @@
           <div class="px-6 py-3 flex flex-wrap items-center justify-between gap-2 flex-shrink-0 border-b border-slate-200">
             <div class="seg max-w-full overflow-x-auto" role="group" aria-label="篩選後續預約">
               <button type="button" @click="todayFollowupModalFilter = 'pending'" class="seg-btn" :class="{ 'is-active': todayFollowupModalFilter === 'pending' }">待約下次 <span class="num">{{ todayFollowupPendingCount }}</span></button>
-              <button type="button" @click="todayFollowupModalFilter = 'done'" class="seg-btn" :class="{ 'is-active': todayFollowupModalFilter === 'done' }" title="包含已預約的時段與已處理的到診紀錄">已處理 <span class="num">{{ todayFollowupDoneCount }}</span></button>
-              <button type="button" @click="todayFollowupModalFilter = 'all'" class="seg-btn" :class="{ 'is-active': todayFollowupModalFilter === 'all' }">全部約診 <span class="num">{{ todayFollowupCount }}</span></button>
+              <button type="button" @click="todayFollowupModalFilter = 'done'" class="seg-btn" :class="{ 'is-active': todayFollowupModalFilter === 'done' }">已處理 <span class="num">{{ todayFollowupDoneCount }}</span></button>
+              <button type="button" @click="todayFollowupModalFilter = 'all'" class="seg-btn" :class="{ 'is-active': todayFollowupModalFilter === 'all' }">全部到診 <span class="num">{{ todayFollowupReminders.length }}</span></button>
             </div>
             <span class="text-[13px] text-slate-500">基準日 <span class="num font-medium text-slate-800">{{ clinicToday }}</span></span>
           </div>
@@ -2869,12 +2869,12 @@
                   <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <span class="text-base font-semibold text-slate-900">{{ rem.patientName }}</span>
                     <span v-if="rem.patientChartNo" class="num text-[13px] text-slate-500">{{ rem.patientChartNo }}</span>
-                    <span class="chip h-7 px-2.5 text-[13px]" :class="rem.followupBadge">{{ rem.followupLabel }}</span>
+                    <span class="chip h-7 px-2.5 text-[13px]" :class="rem.followupDone ? 'chip-done' : 'chip-warn'">{{ rem.followupDone ? (rem.hasNextApp ? '已排下次' : '已處理') : '待約下次' }}</span>
                     <button v-if="rem.patientId" type="button" @click="closeReminderCenter(); viewPatientDetail(rem.patientId)" class="btn btn-ghost btn-sm ml-auto -my-1 -mr-2">開啟資料夾</button>
                   </div>
                   <div class="space-y-1">
                     <div>
-                      <span class="text-[13px] text-slate-500 mr-2">{{ rem.isScheduled ? '約診' : '到診' }}</span>
+                      <span class="text-[13px] text-slate-500 mr-2">到診</span>
                       <span class="num text-[15px] font-semibold text-slate-900">{{ rem.date }}</span>
                       <span class="text-sm text-slate-500 ml-1.5">{{ getWeekdayShort(rem.date) }}</span>
                       <span class="num text-[15px] font-semibold text-slate-900 ml-3">{{ getAppointmentTimeRange(rem) }}</span>
@@ -2886,7 +2886,7 @@
                       </span>
                       <doctor-tag :name="rem.doctor"></doctor-tag>
                       <span class="font-medium text-slate-900">{{ rem.treatmentItemsText }}</span>
-                      <span v-if="!rem.isScheduled" class="chip h-6 px-2" :class="getAppointmentStatusBadgeClass(rem.status)">{{ rem.status }}</span>
+                      <span class="chip h-6 px-2" :class="getAppointmentStatusBadgeClass(rem.status || '已報到')">{{ rem.status || '已報到' }}</span>
                     </div>
                   </div>
                   <p v-if="rem.notes" class="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-800 leading-relaxed"><span class="text-[13px] font-medium text-slate-500 mr-2">特殊叮嚀</span>{{ rem.notes }}</p>
@@ -2899,7 +2899,7 @@
                   </div>
                 </div>
               </div>
-              <div v-if="!rem.isScheduled" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 border-t" :class="rem.followupDone ? 'bell-muted border-slate-200 bg-slate-50' : 'border-amber-200 bg-amber-50'">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 border-t" :class="rem.followupDone ? 'bell-muted border-slate-200 bg-slate-50' : 'border-amber-200 bg-amber-50'">
                 <span class="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" :class="rem.followupDone ? 'text-slate-600' : 'text-amber-900'">
                   <reminder-bell :active="!rem.followupDone" :style="{ '--bell-delay': remIdx * -0.7 + 's' }"></reminder-bell>
                   <template v-if="rem.nextAppInfo"><span class="font-medium">下次約診</span><span class="num text-emerald-700">{{ rem.nextAppInfo }}</span></template>
@@ -2916,7 +2916,7 @@
               <button type="button" @click="reminderListLimit += 50" class="btn btn-secondary btn-sm">再顯示 50 筆（共 {{ displayedTodayFollowupList.length }} 筆）</button>
             </li>
             <li v-if="displayedTodayFollowupList.length === 0" class="rounded-xl border border-dashed border-slate-300 bg-white px-5 py-12 text-center text-sm text-slate-600">
-              {{ todayFollowupModalFilter === 'pending' ? '沒有待約下次的到診紀錄。' : todayFollowupModalFilter === 'done' ? '沒有已預約或已處理的紀錄。' : '沒有約診紀錄。' }}
+              到診的病患都已排好下次約診。
             </li>
           </ul>
         </template>
@@ -6633,7 +6633,7 @@
           return list.slice().sort(t3ModalFilter.value === 'upcoming' ? compareAppDateTimeAsc : compareAppDateTimeDesc);
         });
 
-        // 提醒清單先依病人建索引，避免每張卡重掃個案資料。
+        // 後續預約與須改約不限日期，名單會比較長；先依病人建索引，查詢結果與逐筆掃描相同。
         const patientLookup = computed(() => {
           const byId = new Map();
           const byName = new Map();
@@ -6645,17 +6645,14 @@
           return { byId, byName };
         });
 
+        // 與 patients.find(id 相符 || 姓名相符) 相同：取名單中最前面符合的那位。
         const findPatientForAppointment = (app) => {
           const { byId, byName } = patientLookup.value;
           const a = app.patientId ? byId.get(String(app.patientId)) : undefined;
           const b = app.patientName ? byName.get(app.patientName) : undefined;
-          const idx = a ?? b;
+          const idx = a === undefined ? b : (b === undefined ? a : Math.min(a, b));
           return idx === undefined ? null : patients.value[idx];
         };
-
-        const isAttendedAppointment = (app) => ['已報到', '看診中', '已完成'].includes(app.status);
-        const isScheduledFollowupAppointment = (app) =>
-          Boolean(app.date && app.date >= clinicToday.value && (!app.status || app.status === '已預約'));
 
         const appointmentsByPatient = computed(() => {
           const byId = new Map();
@@ -6672,31 +6669,30 @@
           return { byId, byName };
         });
 
+        // 與原本 appointments.find(同一位病人 && 在這次之後) 相同：取約診陣列中最前面符合的那筆。
         const findLaterAppointment = (app) => {
           const { byId, byName } = appointmentsByPatient.value;
           const list = appointments.value;
-          let next = null;
-          const consider = (indices = []) => {
-            for (const i of indices) {
-              const candidate = list[i];
-              if (app.patientId && candidate.patientId && String(app.patientId) !== String(candidate.patientId)) continue;
-              if (candidate.id === app.id || !candidate.date || compareAppDateTimeAsc(candidate, app) <= 0) continue;
-              if (!isScheduledFollowupAppointment(candidate) && !isAttendedAppointment(candidate)) continue;
-              if (!next || compareAppDateTimeAsc(candidate, next) < 0) next = candidate;
+          let best = -1;
+          const consider = (idxs) => {
+            if (!idxs) return;
+            for (const i of idxs) {
+              const a = list[i];
+              if ((a.date > app.date || (a.date === app.date && a.time > app.time && a.id !== app.id)) && (best < 0 || i < best)) best = i;
             }
           };
           if (app.patientId) consider(byId.get(String(app.patientId)));
           if (app.patientName) consider(byName.get(app.patientName));
-          return next;
+          return best >= 0 ? list[best] : null;
         };
 
         // ==============================================
-        // 提示功能 I：每筆到診紀錄與已預約時段各顯示一張卡。
+        // 提示功能 I：到診後還沒約下次的病患（不限日期，列到今天為止）
         // ==============================================
         const todayFollowupReminders = computed(() => {
           const todayStr = clinicToday.value;
           return appointments.value
-            .filter(app => app.date && (isScheduledFollowupAppointment(app) || (app.date <= todayStr && isAttendedAppointment(app))))
+            .filter(app => app.date <= todayStr && ['已報到', '看診中', '已完成'].includes(app.status))
             .map(app => {
               const patient = findPatientForAppointment(app) || {};
               const chartNo = patient.chartNo || app.patientChartNo || app.chartNo || '';
@@ -6705,14 +6701,15 @@
                 : (app.procedure ? app.procedure.split(/[,、，\s]+/).filter(Boolean) : (app.category ? [app.category] : []));
               const treatmentItemsText = items.length > 0 ? items.join('、') : (app.procedure || app.category || '一般門診');
 
-              const scheduled = isScheduledFollowupAppointment(app);
-              const nextApp = scheduled ? null : findLaterAppointment(app);
-              const nextAppInfo = nextApp ? `${nextApp.date} ${nextApp.time} (${nextApp.doctor || '醫師'})` : '';
+              // 檢查該病患在此次看診之後是否已預約約診
+              const futureApp = findLaterAppointment(app);
+              const hasNextApp = !!futureApp;
+              const nextAppInfo = futureApp ? `${futureApp.date} ${futureApp.time} (${futureApp.doctor || '醫師'})` : '';
 
-              // 到診紀錄保留手動標記；已排定的時段不列入待約下次。
-              const isFollowupDone = scheduled || Boolean(app.followupDone ?? nextApp);
-              const followupLabel = scheduled ? '已預約' : isFollowupDone ? (nextApp ? '已排下次' : '已處理') : '待約下次';
-              const followupBadge = scheduled ? 'chip-info' : isFollowupDone ? 'chip-done' : 'chip-warn';
+              // 若有明確手動標記過 followupDone（設為待處理或已完成）則以手動優先；否則預設依據是否已排下次約診判定
+              const isFollowupDone = (app.followupDone !== undefined && app.followupDone !== null)
+                ? Boolean(app.followupDone)
+                : hasNextApp;
 
               return {
                 ...app,
@@ -6722,11 +6719,9 @@
                 treatmentItemsText,
                 phone: patient.phone || app.phone || '',
                 patientLineId: patient.lineId || app.lineId || '',
-                isScheduled: scheduled,
+                hasNextApp,
                 nextAppInfo,
-                followupDone: isFollowupDone,
-                followupLabel,
-                followupBadge
+                followupDone: isFollowupDone
               };
             })
             .sort((a, b) => {
