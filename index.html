@@ -6587,7 +6587,7 @@
         const pendingT3Count = computed(() => pendingT3Reminders.value.length);
 
         // 提醒視窗與首頁的 T-3、後續預約、須改約，預設依看診日期＋時間由遠而近排列（越晚的排越上面）；
-        // 唯獨 T-3「即將到期」為未來待提醒名單，依看診日期＋時間由近而遠排列（越快到期的排越上面）。
+        // T-3「即將到期」依看診日期＋時間由近到遠，提醒視窗的「待發送」和「今天」也採相同排序。
         const compareAppDateTimeDesc = (a, b) => (b.date + ' ' + (b.time || '')).localeCompare(a.date + ' ' + (a.time || ''));
         const compareAppDateTimeAsc = (a, b) => (a.date + ' ' + (a.time || '')).localeCompare(b.date + ' ' + (b.time || ''));
 
@@ -6606,7 +6606,8 @@
           else if (t3ModalFilter.value === 'overdue') list = overdueT3Reminders.value;
           else if (t3ModalFilter.value === 'upcoming') list = upcomingT3Reminders.value;
           else if (t3ModalFilter.value === 'done') list = doneT3Reminders.value;
-          return list.slice().sort(t3ModalFilter.value === 'upcoming' ? compareAppDateTimeAsc : compareAppDateTimeDesc);
+          const sortAscending = ['pending', 'today', 'upcoming'].includes(t3ModalFilter.value);
+          return list.slice().sort(sortAscending ? compareAppDateTimeAsc : compareAppDateTimeDesc);
         });
 
         // 後續預約與須改約不限日期，名單會比較長；先依病人建索引，查詢結果與逐筆掃描相同。
