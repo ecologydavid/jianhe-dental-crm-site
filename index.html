@@ -6718,7 +6718,8 @@
           } else if (todayFollowupModalFilter.value === 'done') {
             list = list.filter(r => r.followupDone);
           }
-          return list.slice().sort(compareAppDateTimeDesc);
+          // 提醒視窗「後續預約 → 待確認」依看診日期＋時間由近到遠，其他分頁維持由遠而近。
+          return list.slice().sort(todayFollowupModalFilter.value === 'pending' ? compareAppDateTimeAsc : compareAppDateTimeDesc);
         });
 
         // ==============================================
