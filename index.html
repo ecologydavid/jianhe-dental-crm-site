@@ -26,6 +26,7 @@
   <!-- Supabase 雲端資料庫 SDK CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0"></script>
   <script src="cloud-sync.js"></script>
+  <script src="sheets-sync.js"></script>
   <script src="app-config.js"></script>
   <script src="cat-scenes.js"></script>
   <!-- 字型：Atkinson Hyperlegible Next（英數字易辨識，病歷號與電話不易看錯）＋ Noto Sans TC -->
@@ -4066,6 +4067,51 @@
                 </div>
               </section>
 
+              <section class="space-y-3 pt-6 border-t border-slate-200">
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <h5 class="text-[13px] font-medium text-slate-900">Google 試算表同步（單向報表）</h5>
+                    <p class="text-xs text-slate-500 mt-0.5">將目前 5 張分頁資料單向同步至 Google 試算表（保留條件格式與顏色，不洩漏帳密）。</p>
+                  </div>
+                  <a :href="sheetsSpreadsheetUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm flex-shrink-0">開啟測試表單 ↗</a>
+                </div>
+
+                <div class="rounded-lg border px-4 py-2.5 flex items-center justify-between gap-3" :class="sheetsSyncStatus === 'synced' ? 'border-emerald-200 bg-emerald-50/50' : sheetsSyncStatus === 'error' ? 'border-rose-200 bg-rose-50/50' : 'border-slate-200 bg-slate-50/60'">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 text-xs font-medium" :class="sheetsSyncStatus === 'synced' ? 'text-emerald-800' : sheetsSyncStatus === 'error' ? 'text-rose-700' : 'text-slate-700'">
+                      <span class="w-1.5 h-1.5 rounded-full" :class="sheetsSyncStatus === 'synced' ? 'bg-emerald-500' : sheetsSyncStatus === 'syncing' ? 'bg-amber-500' : sheetsSyncStatus === 'error' ? 'bg-rose-500' : 'bg-slate-400'"></span>
+                      {{ sheetsSyncStatus === 'synced' ? '試算表已同步' : sheetsSyncStatus === 'syncing' ? '正在同步至試算表…' : sheetsSyncStatus === 'error' ? '試算表同步失敗' : '待設定或尚未手動同步' }}
+                    </div>
+                    <p class="text-xs text-slate-600 mt-0.5 break-all">{{ sheetsSyncMsg }}</p>
+                  </div>
+                  <button type="button" @click="syncNowToGoogleSheets('管理系統手動同步')" :disabled="sheetsSyncStatus === 'syncing'" class="btn btn-primary btn-sm flex-shrink-0">
+                    {{ sheetsSyncStatus === 'syncing' ? '同步中…' : '立即同步至表單' }}
+                  </button>
+                </div>
+
+                <label class="block">
+                  <span class="field-label">Apps Script Web App 網址（部署後貼上）</span>
+                  <input type="url" v-model="sheetsWebhookUrlInput" placeholder="https://script.google.com/macros/s/.../exec" class="field num text-[13px]" />
+                </label>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label class="block">
+                    <span class="field-label">同步密鑰 (SYNC_SECRET)</span>
+                    <input type="password" v-model="sheetsSyncSecretInput" placeholder="與 Apps Script 內設定一致" class="field num text-[13px]" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">目標試算表連結（快捷開啟）</span>
+                    <input type="url" v-model="sheetsSpreadsheetUrlInput" class="field num text-[13px]" />
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input type="checkbox" v-model="sheetsAutoSync" @change="saveSheetsSyncSettings(true)" class="rounded border-slate-300" />
+                    <span>資料變更後自動同步至試算表（防抖 15 秒合併批次）</span>
+                  </label>
+                  <button type="button" @click="saveSheetsSyncSettings(false)" class="btn btn-secondary btn-sm flex-shrink-0">儲存試算表設定</button>
+                </div>
+              </section>
+
               <section class="space-y-3 pt-6 border-t border-rose-200">
                 <h5 class="text-[13px] font-medium text-rose-700">危險操作</h5>
                 <div class="flex items-center justify-between gap-3 rounded-md border border-rose-200 px-4 py-3">
@@ -5715,12 +5761,117 @@
           });
         };
 
+        // 📊 Google 試算表單向同步設定（僅存本機瀏覽器 localStorage，不寫入程式碼或公開庫）
+        const defaultSheetsUrl = window.ClinicSheetsSync?.DEFAULT_TEST_SPREADSHEET_URL || 'https://docs.google.com/spreadsheets/d/1yHXyxv-0EGyWcavStV2cN4pRsV0ktmRp5Unwsw6iiSo/edit';
+        const sheetsWebhookUrl = ref(localStorage.getItem('jianhe_sheets_webhook_url') || '');
+        const sheetsSyncSecret = ref(localStorage.getItem('jianhe_sheets_sync_secret') || '');
+        const sheetsSpreadsheetUrl = ref(localStorage.getItem('jianhe_sheets_spreadsheet_url') || defaultSheetsUrl);
+        const sheetsWebhookUrlInput = ref(sheetsWebhookUrl.value);
+        const sheetsSyncSecretInput = ref(sheetsSyncSecret.value);
+        const sheetsSpreadsheetUrlInput = ref(sheetsSpreadsheetUrl.value);
+        const sheetsAutoSync = ref(localStorage.getItem('jianhe_sheets_auto_sync') === 'true');
+        const sheetsSyncStatus = ref('idle');
+        const sheetsSyncMsg = ref(sheetsWebhookUrl.value ? '已設定 Web App，可點擊「立即同步至表單」測試。' : '尚未填入 Apps Script Web App 網址；也可直接在測試表單選單使用定時同步。');
+        let sheetsSyncTimer = null;
+        let sheetsSyncCooldownUntil = 0;
+
+        const saveSheetsSyncSettings = (silent = false) => {
+          const url = String(sheetsWebhookUrlInput.value || '').trim();
+          const secret = String(sheetsSyncSecretInput.value || '').trim();
+          const sheetUrl = String(sheetsSpreadsheetUrlInput.value || '').trim() || defaultSheetsUrl;
+          sheetsWebhookUrl.value = url;
+          sheetsSyncSecret.value = secret;
+          sheetsSpreadsheetUrl.value = sheetUrl;
+          sheetsSpreadsheetUrlInput.value = sheetUrl;
+          localStorage.setItem('jianhe_sheets_webhook_url', url);
+          localStorage.setItem('jianhe_sheets_sync_secret', secret);
+          localStorage.setItem('jianhe_sheets_spreadsheet_url', sheetUrl);
+          localStorage.setItem('jianhe_sheets_auto_sync', sheetsAutoSync.value ? 'true' : 'false');
+          sheetsSyncMsg.value = url
+            ? (sheetsAutoSync.value ? '設定已儲存（已啟用變更後 15 秒自動同步）。' : '設定已儲存，可點擊「立即同步至表單」。')
+            : '已儲存（尚未填入 Web App 網址）。';
+          if (!silent) notify('已儲存 Google 試算表同步設定');
+        };
+
+        const syncNowToGoogleSheets = async (sourceLabel = '管理系統手動同步') => {
+          if (!window.ClinicSheetsSync) {
+            sheetsSyncStatus.value = 'error';
+            sheetsSyncMsg.value = '找不到 sheets-sync.js 模組，請重新整理頁面。';
+            return;
+          }
+          const url = String(sheetsWebhookUrlInput.value || sheetsWebhookUrl.value || '').trim();
+          const secret = String(sheetsSyncSecretInput.value || sheetsSyncSecret.value || '').trim();
+          if (!url || !/^https:\/\/script\.google\.com\/macros\/s\//.test(url)) {
+            sheetsSyncStatus.value = 'error';
+            sheetsSyncMsg.value = '請先填入有效的 Google Apps Script Web App 網址（https://script.google.com/macros/s/.../exec）。';
+            return;
+          }
+          if (!secret) {
+            sheetsSyncStatus.value = 'error';
+            sheetsSyncMsg.value = '請填入同步密鑰 (SYNC_SECRET)。';
+            return;
+          }
+          const nowMs = Date.now();
+          if (sourceLabel === '管理系統手動同步' && nowMs < sheetsSyncCooldownUntil) {
+            const waitSec = Math.ceil((sheetsSyncCooldownUntil - nowMs) / 1000);
+            notify(`請稍候 ${waitSec} 秒再同步，避免重複寫入`);
+            return;
+          }
+          if (sheetsSyncStatus.value === 'syncing') return;
+
+          sheetsSyncStatus.value = 'syncing';
+          sheetsSyncMsg.value = '正在打包 5 張分頁資料並寫入 Google 試算表…';
+          try {
+            const payload = window.ClinicSheetsSync.buildWorkbookPayload({
+              patients: patients.value,
+              appointments: appointments.value,
+              labOrders: labOrders.value
+            }, { syncSource: sourceLabel });
+
+            const resp = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ secret, payload })
+            });
+            const text = await resp.text();
+            let result = {};
+            try { result = JSON.parse(text); } catch {
+              throw new Error('回傳非 JSON 格式，請確認 Apps Script 已部署為「任何人」可存取之網頁應用程式。');
+            }
+            if (!resp.ok || !result.ok) {
+              throw new Error(result.error || `HTTP ${resp.status}`);
+            }
+            sheetsSyncCooldownUntil = Date.now() + 8000;
+            sheetsSyncStatus.value = 'synced';
+            const c = payload.counts;
+            const ts = window.ClinicSheetsSync.toTaipeiDateTimeStr(new Date());
+            sheetsSyncMsg.value = `已於 ${ts} 完成同步（個案 ${c.patients}、約診 ${c.appointments}、追蹤列 ${c.tracker}、技工單 ${c.labs}）。`;
+            if (result.spreadsheetUrl && !localStorage.getItem('jianhe_sheets_spreadsheet_url')) {
+              sheetsSpreadsheetUrl.value = result.spreadsheetUrl;
+              sheetsSpreadsheetUrlInput.value = result.spreadsheetUrl;
+            }
+            if (sourceLabel === '管理系統手動同步') notify('Google 試算表同步完成');
+          } catch (err) {
+            sheetsSyncStatus.value = 'error';
+            sheetsSyncMsg.value = '同步失敗：' + (err && err.message ? err.message : String(err));
+          }
+        };
+
+        const scheduleSheetsSync = () => {
+          if (!sheetsAutoSync.value || !sheetsWebhookUrl.value || !sheetsSyncSecret.value) return;
+          clearTimeout(sheetsSyncTimer);
+          sheetsSyncTimer = setTimeout(() => {
+            syncNowToGoogleSheets('管理系統自動防抖同步');
+          }, 15000);
+        };
+
         const saveToStorage = () => {
           localStorage.setItem('jianhe_song_appointments', JSON.stringify(appointments.value));
           localStorage.setItem('jianhe_song_patients', JSON.stringify(patients.value));
           localStorage.setItem('jianhe_song_labs', JSON.stringify(labOrders.value));
           localStorage.setItem('jianhe_song_followups', JSON.stringify(followups.value));
           scheduleCloudSync();
+          scheduleSheetsSync();
         };
 
         const resetToDefaultData = () => clearAllCaseData();
@@ -9890,6 +10041,18 @@
           fetchFromSupabase,
           uploadAllToSupabase,
           clearAllCaseData,
+          // 📊 Google 試算表單向同步
+          sheetsWebhookUrl,
+          sheetsSyncSecret,
+          sheetsSpreadsheetUrl,
+          sheetsWebhookUrlInput,
+          sheetsSyncSecretInput,
+          sheetsSpreadsheetUrlInput,
+          sheetsAutoSync,
+          sheetsSyncStatus,
+          sheetsSyncMsg,
+          saveSheetsSyncSettings,
+          syncNowToGoogleSheets,
           // 🔐 診所登入系統與 Google 第三方登入
           currentUser,
           loginWithGoogle, enterLocalMode, logout, googleLoginEnabled, submitLogin, loginBusy, loginError,
