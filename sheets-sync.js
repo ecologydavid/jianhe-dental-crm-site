@@ -157,24 +157,60 @@
     return doc ? `${base} (${doc})`.trim() : base;
   }
 
+  const PLAN_CHIP_ALIASES = {
+    '牙周治療': '牙周',
+    '顯微根管': '根管',
+    'endo': '根管',
+    'ext': '拔牙',
+    'crown': 'Crown',
+    'gbr': 'GBR',
+    'rpd': 'RPD',
+    'sr': 'SR',
+    'sii': 'SII',
+    'imp': 'IMP',
+    'bpr': 'BPR',
+    'tc': 'TC',
+    'fgg': 'FGG',
+    'ctg': 'CTG'
+  };
+
+  const KNOWN_PLAN_CHIPS = new Set([
+    '植牙', 'SR', '補骨', 'SII', 'IMP', 'Crown', 'BPR', 'TC', 'FGG', 'CTG',
+    '牙周', '根管', '隱適美', '傳統矯正', '拔牙', 'GBR', 'RPD', 'OD關縫', '牙橋', '諮詢植牙'
+  ]);
+
+  function formatPlanForChips(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return '';
+    // Keep detailed free-text clinical notes untouched
+    if (/[+#()（）、。\s]*#\d/.test(str) || /[+()（）]/.test(str)) return str;
+    const parts = str.split(/[/、,，]+/).map(s => s.trim()).filter(Boolean);
+    if (parts.length === 0) return str;
+    const mapped = parts.map(p => PLAN_CHIP_ALIASES[p.toLowerCase()] || PLAN_CHIP_ALIASES[p] || p);
+    const hasChipMatch = mapped.some(m => KNOWN_PLAN_CHIPS.has(m));
+    if (!hasChipMatch) return str;
+    // Only convert to comma-separated chips when tokens are concise labels
+    if (mapped.some(m => m.length > 12)) return str;
+    const seen = new Set();
+    const out = [];
+    for (const m of mapped) {
+      if (!seen.has(m)) { seen.add(m); out.push(m); }
+    }
+    return out.join(', ');
+  }
+
   function computeTrackerReminderState(groupApps, dateIso, t3Iso, todayIso) {
     if (groupApps.length > 0 && groupApps.every(a => a.status === '已報到')) {
       return '已完成看診';
     }
     const noShows = groupApps.filter(a => a.status === '未報到');
     if (noShows.length > 0) {
-      return noShows.every(a => Boolean(a.rescheduledDone)) ? '已改約' : '未報到，待聯繫';
-    }
-    if (dateIso && dateIso < todayIso && groupApps.some(a => !a.status || a.status === '已預約')) {
-      return '看診日已過，待更新報到';
+      return noShows.every(a => Boolean(a.rescheduledDone)) ? '病患須需改期' : '等待病人回電';
     }
     if (groupApps.some(a => Boolean(a.reminderDone))) {
-      return '已發送提醒';
+      return '已確認回診';
     }
-    if (t3Iso && dateIso && t3Iso <= todayIso && dateIso >= todayIso) {
-      return '待發送提醒';
-    }
-    return '未到提醒日';
+    return '待發送提醒';
   }
 
   function safeTextCell(val) {
@@ -306,7 +342,7 @@
       const multi = apps.length > 1;
       const chartNo = safeTextCell(p?.chartNo || first.patientChartNo || first.chartNo || '');
       const patientName = safeTextCell(p?.name || first.patientName || '');
-      const plan = safeTextCell(p?.consultCategory || (Array.isArray(first.treatmentCategories) ? first.treatmentCategories.join(' / ') : first.category) || '');
+      const plan = formatPlanForChips(p?.consultCategory || (Array.isArray(first.treatmentCategories) ? first.treatmentCategories.join(' / ') : first.category) || '');
       const leadDocs = shortDoctorList(p?.leadDoctors || p?.doctor || apps.map(a => a.doctor));
       const dayDocs = shortDoctorList(apps.map(a => a.doctor));
       const slot1 = formatSlotSummary(apps[0], multi);
@@ -436,7 +472,7 @@
       ['約診筆數', String(appointments.length)],
       ['技工工單數', String(labOrders.length)],
       ['同步方式', '系統 → 試算表單向同步；每次整頁覆寫'],
-      ['顏色說明', '橘色＝已到 T-3 提醒日、系統尚未標記已發送；淺紅＝未報到待聯繫或看診日已過仍是已預約；灰字＝已過去的約診；綠字＝已發送提醒'],
+      ['顏色說明', '橘底＝已到 T-3 提醒啟動日且尚未「已確認回診／已完成看診」（含待發送提醒、等待病人回電、病患須需改期）；灰字＝已過去且已完成／已確認之歷史約診；C/D/F/J 欄保留原始彩色膠囊下拉選單'],
       ['注意', '要修改資料請到管理系統。直接在試算表修改，下次同步會被覆蓋。']
     ];
 
@@ -509,6 +545,7 @@
     shortDoctorList,
     stripIndexPrefix,
     formatReminderSentAt,
+    formatPlanForChips,
     computeTrackerReminderState,
     neutralizeFormulaText,
     buildWorkbookPayload
