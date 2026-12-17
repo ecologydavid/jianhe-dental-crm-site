@@ -4070,8 +4070,8 @@
               <section class="space-y-3 pt-6 border-t border-slate-200">
                 <div class="flex items-start justify-between gap-3">
                   <div>
-                    <h5 class="text-[13px] font-medium text-slate-900">Google 試算表同步（單向報表）</h5>
-                    <p class="text-xs text-slate-500 mt-0.5">將目前 5 張分頁資料單向同步至 Google 試算表（保留條件格式與顏色，不洩漏帳密）。</p>
+                    <h5 class="text-[13px] font-medium text-slate-900">Google 試算表同步（4 分頁增量報表）</h5>
+                    <p class="text-xs text-slate-500 mt-0.5">增量同步 A～L 欄排程至診所 4 分頁表單，保護手動塗色、J 欄狀態與觀察區手寫紀錄，並自動記憶新增之醫師與療程選項。</p>
                   </div>
                   <a :href="sheetsSpreadsheetUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm flex-shrink-0">開啟測試表單 ↗</a>
                 </div>
@@ -5820,13 +5820,17 @@
           if (sheetsSyncStatus.value === 'syncing') return;
 
           sheetsSyncStatus.value = 'syncing';
-          sheetsSyncMsg.value = '正在打包 5 張分頁資料並寫入 Google 試算表…';
+          sheetsSyncMsg.value = '正在比對增量排程並同步至診所 4 分頁試算表…';
           try {
-            const payload = window.ClinicSheetsSync.buildWorkbookPayload({
+            const payload = window.ClinicSheetsSync.buildIncrementalSyncPayload({
               patients: patients.value,
-              appointments: appointments.value,
-              labOrders: labOrders.value
-            }, { syncSource: sourceLabel });
+              appointments: appointments.value
+            }, {
+              meta: {
+                doctors: clinicDoctors.value,
+                treatmentCategories: availableTreatmentCategories.value
+              }
+            });
 
             const resp = await fetch(url, {
               method: 'POST',
@@ -5844,8 +5848,12 @@
             sheetsSyncCooldownUntil = Date.now() + 8000;
             sheetsSyncStatus.value = 'synced';
             const c = payload.counts;
+            const sm = result.summary || {};
+            const detail = typeof sm.inserted === 'number'
+              ? `新增 ${sm.inserted}、更新 ${sm.updated}、未變動 ${sm.unchanged}`
+              : `排程列 ${c.records}、約診 ${c.appointments}`;
             const ts = window.ClinicSheetsSync.toTaipeiDateTimeStr(new Date());
-            sheetsSyncMsg.value = `已於 ${ts} 完成同步（個案 ${c.patients}、約診 ${c.appointments}、追蹤列 ${c.tracker}、技工單 ${c.labs}）。`;
+            sheetsSyncMsg.value = `已於 ${ts} 完成增量同步（${detail}；動態選項：療程 ${payload.options.planOptions.length}、醫師 ${payload.options.doctorOptions.length}）。`;
             if (result.spreadsheetUrl && !localStorage.getItem('jianhe_sheets_spreadsheet_url')) {
               sheetsSpreadsheetUrl.value = result.spreadsheetUrl;
               sheetsSpreadsheetUrlInput.value = result.spreadsheetUrl;

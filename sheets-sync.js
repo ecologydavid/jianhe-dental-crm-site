@@ -1,5 +1,6 @@
-/* Shared, dependency-free Google Sheets mapping & payload builder for Jianhe Dental CRM.
- * Keeps all 5 tabs aligned with 個案管理系統｜病歷約診同步表 (and its test copy).
+/* Shared, dependency-free Google Sheets incremental sync & mapping engine for Jianhe Dental CRM.
+ * Target spreadsheet uses 4 clinic-facing tabs (療程進行中, 今日待辦/離院通知, 暫停/高風險觀察區, 已完成看診)
+ * + 1 hidden dynamic lookup tab (_選項庫). No private billing/CRM/Supabase data is ever written.
  * Works in both browser (window.ClinicSheetsSync) and Node.js (module.exports).
  */
 (function (root) {
@@ -8,38 +9,73 @@
   const DEFAULT_TEST_SPREADSHEET_ID = '1yHXyxv-0EGyWcavStV2cN4pRsV0ktmRp5Unwsw6iiSo';
   const DEFAULT_TEST_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_TEST_SPREADSHEET_ID}/edit`;
 
-  const HEADERS = {
-    tracker: [
-      '病歷號', '病患姓名', '總治療計畫', '主責醫師群', '約診日期', '當日約診醫師',
-      '第一位時段與項目', '第二位時段與項目', '提醒啟動日(T-3)', '待發送提醒',
-      '特殊叮嚀/目前進度', '手機電話號碼', '約診狀態', '提醒發送時間', '病患ID', '約診ID'
-    ],
-    appointments: [
-      '約診日期', '開始', '結束', '時長(分)', '病歷號', '病患姓名', '手機電話號碼',
-      '看診醫師', '診間', '治療大類', '治療項目', '約診狀態', '提醒啟動日(T-3)',
-      'T-3提醒已發送', '提醒發送時間', '看診後已處理', '未報到已改約', '備註',
-      '病患ID', '約診ID', '系統最後更新'
-    ],
-    patients: [
-      '病歷號', '病患姓名', '性別', '年齡', '手機電話號碼', 'LINE ID', '個案狀態',
-      '進度階段', '總治療計畫', '主治醫師', '主責醫師群', '特殊叮嚀', '主訴/治療歷程',
-      '個管備註', '藥物過敏/用藥', '全身性疾病', '自費總額', '已收金額', '未收金額',
-      '個管師', '下次約診', '約診總數', '病患ID', '系統最後更新'
-    ],
-    labs: [
-      '工單號', '病患', '牙位', '品項', '技工所', '送件日', '預計到件日',
-      '裝戴日', '狀態', '費用', '備註', '工單ID', '系統最後更新'
-    ],
-    syncInfo: ['項目', '內容']
+  const SHEET_NAMES = {
+    active: '療程進行中',
+    today: '今日待辦/離院通知',
+    watchlist: '暫停/高風險觀察區',
+    completed: '已完成看診',
+    options: '_選項庫'
   };
 
-  const SHEET_NAMES = {
-    tracker: '個管排程追蹤表',
-    appointments: '約診明細',
-    patients: '個案資料',
-    labs: '技工工件',
-    syncInfo: '同步資訊'
-  };
+  // Clinic-facing columns A..L only (no M 約診狀態, no N 提醒發送時間; O1/P1 is search box; Z..AB hidden sync metadata)
+  const VISIBLE_HEADERS = [
+    '病歷號', '病患姓名', '總治療計畫', '主責醫師群', '約診日期', '當日約診醫師',
+    '第一位時段與項目', '第二位時段與項目', '提醒啟動日(T-3)', '待發送提醒',
+    '特殊叮嚀/目前進度', '手機電話號碼'
+  ];
+
+  // Base standard short tags for Column C (auto-extended from website appointmentConfig)
+  const DEFAULT_PLAN_OPTIONS = [
+    '植牙', 'SR', '補骨', '補肉', 'SII', 'IMP', 'Crown', 'BPR', 'TC', 'FGG', 'CTG',
+    '牙周', '根管', '顯微根管', '隱適美', '傳統矯正', '拔牙', 'EXT', 'GBR', 'PRF',
+    '鼻竇提升', 'RPD', 'OD關縫', '牙橋', '美學', '咬合板', '諮詢植牙', '其他'
+  ];
+
+  // Base clinic doctors for Columns D & F (auto-extended from website clinicDoctors)
+  const DEFAULT_DOCTOR_OPTIONS = [
+    'TE', '銘', '彤', '欣', '菀', '海', '葆', '宇', '葉', '琪', '峰', '陳', '誠', '昀'
+  ];
+
+  // Exact 6 valid options for Column J (typo fixed, 已完成看診 added, 未到提醒日 removed)
+  const REMINDER_STATUS_OPTIONS = [
+    '待發送提醒',
+    '已發送等回覆',
+    '已確認回診',
+    '病患需改期',
+    '等待病人回電',
+    '已完成看診'
+  ];
+
+  // Keyword rules for extracting clean short tags from detailed website consultCategory text
+  const PLAN_KEYWORD_RULES = [
+    { tag: '諮詢植牙', pattern: /諮詢植牙|植評|植牙評估|植牙廠牌/i },
+    { tag: '鼻竇提升', pattern: /鼻竇提升|sinus\s*lift/i },
+    { tag: '顯微根管', pattern: /顯微根管|microscope/i },
+    { tag: '隱適美', pattern: /隱適美|invisalign/i },
+    { tag: '傳統矯正', pattern: /傳統矯正|矯正|ortho|bracket/i },
+    { tag: 'OD關縫', pattern: /od\s*關縫|關縫/i },
+    { tag: '咬合板', pattern: /咬合板|occlusal\s*splint/i },
+    { tag: '植牙', pattern: /植牙|implant|straumann|anthogyr|all\s*on\s*(4|6|four|six)/i },
+    { tag: '補骨', pattern: /補骨/i },
+    { tag: 'GBR', pattern: /\bgbr\b/i },
+    { tag: 'PRF', pattern: /\bprf\b/i },
+    { tag: '補肉', pattern: /補肉|角化牙齦|結締組織/i },
+    { tag: 'FGG', pattern: /\bfgg\b/i },
+    { tag: 'CTG', pattern: /\bctg\b/i },
+    { tag: '牙周', pattern: /牙周|水雷射|\bp[1-4]\b/i },
+    { tag: 'SII', pattern: /\bsii\b/i },
+    { tag: 'SR', pattern: /\bsr\b|拆線/i },
+    { tag: 'IMP', pattern: /\bimp\b|口掃|印模/i },
+    { tag: 'Crown', pattern: /\bcrown\b|全瓷冠|全瓷|假牙/i },
+    { tag: 'BPR', pattern: /\bbpr\b/i },
+    { tag: 'TC', pattern: /\btc\b|臨時假牙/i },
+    { tag: '牙橋', pattern: /牙橋|bridge/i },
+    { tag: 'RPD', pattern: /\brpd\b|活動假牙/i },
+    { tag: 'EXT', pattern: /\bext\b/i },
+    { tag: '拔牙', pattern: /拔牙/i },
+    { tag: '美學', pattern: /美學|美白|貼片|咬合高度|千陽/i },
+    { tag: '根管', pattern: /根管|\bendo\b|\brct\b|\brcf\b|活髓/i }
+  ];
 
   function toTaipeiDateStr(dateObj) {
     const d = dateObj instanceof Date ? dateObj : new Date();
@@ -100,48 +136,118 @@
     return String(name || '').replace(/\s*醫師$/g, '').trim();
   }
 
-  function shortDoctorList(raw) {
-    const items = Array.isArray(raw)
-      ? raw
-      : String(raw || '').split(/[,，、]+/);
+  function shortDoctorList(raw, allowedDoctors) {
+    const items = Array.isArray(raw) ? raw : String(raw || '').split(/[,，、/]+/);
+    const allowSet = Array.isArray(allowedDoctors) && allowedDoctors.length > 0
+      ? new Set(allowedDoctors.map(shortDoctorName).filter(Boolean))
+      : null;
     const seen = new Set();
     const out = [];
     for (const part of items) {
       const cleaned = shortDoctorName(part);
-      if (cleaned && !seen.has(cleaned)) {
-        seen.add(cleaned);
-        out.push(cleaned);
-      }
+      if (!cleaned || seen.has(cleaned)) continue;
+      if (allowSet && !allowSet.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
     }
     return out.join(', ');
   }
 
-  function stripIndexPrefix(val) {
-    return String(val || '').replace(/^\s*\d+\.\s*/, '').trim();
+  function buildDynamicOptionLists(state, meta) {
+    const planSet = new Set(DEFAULT_PLAN_OPTIONS);
+    const docSet = new Set(DEFAULT_DOCTOR_OPTIONS);
+
+    // Pull dynamic clinic doctors & treatment categories from website config
+    const cfgDoctors = Array.isArray(meta?.doctors) ? meta.doctors : [];
+    for (const d of cfgDoctors) {
+      const name = shortDoctorName(typeof d === 'string' ? d : d?.name);
+      if (name) docSet.add(name);
+    }
+    const cfgCats = Array.isArray(meta?.treatmentCategories) ? meta.treatmentCategories : [];
+    for (const c of cfgCats) {
+      const clean = String(c || '').trim();
+      if (clean && clean.length <= 10 && !/[#()（）+]/.test(clean)) {
+        if (clean === '美學修復') planSet.add('美學');
+        else if (clean === 'Ortho') planSet.add('傳統矯正');
+        else if (clean === 'Microscope') planSet.add('顯微根管');
+        else if (clean !== 'GP' && clean !== 'OMS') planSet.add(clean);
+      }
+    }
+
+    // Also remember any real doctor names used on existing patients/appointments
+    const patients = Array.isArray(state?.patients) ? state.patients : [];
+    const appointments = Array.isArray(state?.appointments) ? state.appointments : [];
+    for (const p of patients) {
+      for (const d of String(p?.leadDoctors || '').split(/[,，、]+/)) {
+        const s = shortDoctorName(d);
+        if (s && s.length <= 6) docSet.add(s);
+      }
+      const md = shortDoctorName(p?.doctor);
+      if (md && md.length <= 6) docSet.add(md);
+    }
+    for (const a of appointments) {
+      const ad = shortDoctorName(a?.doctor);
+      if (ad && ad.length <= 6) docSet.add(ad);
+    }
+
+    // Keep '其他' at the very end of plan options
+    planSet.delete('其他');
+    const planOptions = [...planSet, '其他'];
+    const doctorOptions = [...docSet];
+    return {
+      planOptions,
+      doctorOptions,
+      statusOptions: [...REMINDER_STATUS_OPTIONS]
+    };
   }
 
-  function formatReminderSentAt(raw) {
-    const str = String(raw || '').trim();
-    if (!str) return '';
-    // Already formatted like "09/10 05:38"
-    if (/^\d{2}\/\d{2}\s+\d{2}:\d{2}$/.test(str)) return str;
-    // Local format like "2026-09-10 05:38"
-    const localMatch = str.match(/^\d{4}[-/](\d{2})[-/](\d{2})[ T](\d{2}:\d{2})$/);
-    if (localMatch) return `${localMatch[1]}/${localMatch[2]} ${localMatch[3]}`;
-    const parsed = new Date(str);
-    if (!Number.isNaN(parsed.getTime())) {
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Taipei',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      }).formatToParts(parsed);
-      const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
-      return `${map.month}/${map.day} ${map.hour}:${map.minute}`;
+  /**
+   * Strictly convert website consultCategory (including long clinical notes with tooth numbers/brands)
+   * into standard short tags that exist in the dropdown option bank. Falls back to '其他'.
+   */
+  function extractPlanTags(rawPlan, fallbackCategories, allowedPlanOptions) {
+    const allowed = Array.isArray(allowedPlanOptions) && allowedPlanOptions.length > 0
+      ? allowedPlanOptions
+      : DEFAULT_PLAN_OPTIONS;
+    const allowedSet = new Set(allowed);
+
+    const found = [];
+    const addTag = (tag) => {
+      if (tag && allowedSet.has(tag) && !found.includes(tag)) {
+        found.push(tag);
+      }
+    };
+
+    const text = String(rawPlan || '').trim();
+    const catList = Array.isArray(fallbackCategories)
+      ? fallbackCategories
+      : String(fallbackCategories || '').split(/[,，、/]+/).map(s => s.trim()).filter(Boolean);
+
+    const scanText = (source) => {
+      if (!source) return;
+      // 1. Direct token exact matches against allowed options (including any newly added custom website categories)
+      const tokens = source.split(/[/、,，+\s()（）]+/).map(s => s.trim()).filter(Boolean);
+      for (const tok of tokens) {
+        if (allowedSet.has(tok) && tok !== '其他') addTag(tok);
+      }
+      // 2. Keyword pattern matching (handles #11straumann+GBR+PRF, 牙周治療, 顯微根管, etc.)
+      for (const rule of PLAN_KEYWORD_RULES) {
+        if (rule.pattern.test(source)) {
+          // Avoid redundant 根管 if 顯微根管 already matched for the same text unless explicit 根管 without 顯微
+          if (rule.tag === '根管' && found.includes('顯微根管')) continue;
+          addTag(rule.tag);
+        }
+      }
+    };
+
+    scanText(text);
+    if (found.length === 0 && catList.length > 0) {
+      scanText(catList.join(' / '));
     }
-    return str.slice(5, 16).replace('T', ' ').replace('-', '/');
+    if (found.length === 0) {
+      return '其他';
+    }
+    return found.join(', ');
   }
 
   function formatSlotSummary(app, includeDoctor) {
@@ -152,91 +258,90 @@
       ? app.treatmentItems.join(' ')
       : String(app.procedure || app.category || '').trim();
     const doc = includeDoctor ? shortDoctorName(app.doctor) : '';
-    const pieces = [timeRange, itemText].filter(Boolean);
-    const base = pieces.join(' ');
+    const base = [timeRange, itemText].filter(Boolean).join(' ');
     return doc ? `${base} (${doc})`.trim() : base;
   }
 
-  const PLAN_CHIP_ALIASES = {
-    '牙周治療': '牙周',
-    '顯微根管': '根管',
-    'endo': '根管',
-    'ext': '拔牙',
-    'crown': 'Crown',
-    'gbr': 'GBR',
-    'rpd': 'RPD',
-    'sr': 'SR',
-    'sii': 'SII',
-    'imp': 'IMP',
-    'bpr': 'BPR',
-    'tc': 'TC',
-    'fgg': 'FGG',
-    'ctg': 'CTG'
-  };
-
-  const KNOWN_PLAN_CHIPS = new Set([
-    '植牙', 'SR', '補骨', 'SII', 'IMP', 'Crown', 'BPR', 'TC', 'FGG', 'CTG',
-    '牙周', '根管', '隱適美', '傳統矯正', '拔牙', 'GBR', 'RPD', 'OD關縫', '牙橋', '諮詢植牙'
-  ]);
-
-  function formatPlanForChips(raw) {
-    const str = String(raw || '').trim();
-    if (!str) return '';
-    // Keep detailed free-text clinical notes untouched
-    if (/[+#()（）、。\s]*#\d/.test(str) || /[+()（）]/.test(str)) return str;
-    const parts = str.split(/[/、,，]+/).map(s => s.trim()).filter(Boolean);
-    if (parts.length === 0) return str;
-    const mapped = parts.map(p => PLAN_CHIP_ALIASES[p.toLowerCase()] || PLAN_CHIP_ALIASES[p] || p);
-    const hasChipMatch = mapped.some(m => KNOWN_PLAN_CHIPS.has(m));
-    if (!hasChipMatch) return str;
-    // Only convert to comma-separated chips when tokens are concise labels
-    if (mapped.some(m => m.length > 12)) return str;
-    const seen = new Set();
-    const out = [];
-    for (const m of mapped) {
-      if (!seen.has(m)) { seen.add(m); out.push(m); }
-    }
-    return out.join(', ');
-  }
-
-  function computeTrackerReminderState(groupApps, dateIso, t3Iso, todayIso) {
-    if (groupApps.length > 0 && groupApps.every(a => a.status === '已報到')) {
+  /**
+   * Compute target Column J status strictly from website state:
+   * - followupDone (後續預約按「標記已處理」) => 已完成看診
+   * - status === '未報到' => 病患需改期
+   * - status === '已報到' => 已確認回診
+   * - reminderDone (T-3 按已發送) => 已發送等回覆
+   * - default (已預約 + T-3 未發) => 待發送提醒
+   */
+  function computeWebsiteTargetJ(groupApps) {
+    if (!Array.isArray(groupApps) || groupApps.length === 0) return '待發送提醒';
+    if (groupApps.every(a => Boolean(a.followupDone))) {
       return '已完成看診';
     }
-    const noShows = groupApps.filter(a => a.status === '未報到');
-    if (noShows.length > 0) {
-      return noShows.every(a => Boolean(a.rescheduledDone)) ? '病患須需改期' : '等待病人回電';
+    if (groupApps.some(a => a.status === '未報到')) {
+      return '病患需改期';
+    }
+    if (groupApps.every(a => a.status === '已報到')) {
+      return '已確認回診';
     }
     if (groupApps.some(a => Boolean(a.reminderDone))) {
-      return '已確認回診';
+      return '已發送等回覆';
     }
     return '待發送提醒';
   }
 
-  function safeTextCell(val) {
-    if (val === null || val === undefined) return '';
-    return String(val);
+  /**
+   * Merge website target J with existing Sheet J while protecting manual Sheet edits:
+   * - Manual '已完成看診' on Sheet is NEVER overwritten.
+   * - Website '已完成看診' (標記已處理) closes & archives the row.
+   * - Website '病患需改期' (未報到) preserves manual '等待病人回電' / '已完成看診'.
+   * - Website '已確認回診' (已報到) preserves manual '等待病人回電' / '病患需改期' / '已完成看診'.
+   * - Website '已發送等回覆' (T-3 已發送) preserves manual '已確認回診' / '病患需改期' / '等待病人回電' / '已完成看診'.
+   * - Website '待發送提醒' preserves any non-default manual Sheet status.
+   */
+  function mergeReminderStatusJ(currentSheetJ, siteTargetJ) {
+    let cur = String(currentSheetJ || '').trim();
+    // Normalize legacy typo or obsolete labels
+    if (cur === '病患須需改期' || cur === '已改約') cur = '病患需改期';
+    if (cur === '未報到，待聯繫') cur = '等待病人回電';
+    if (cur === '已發送提醒') cur = '已發送等回覆';
+    if (cur === '未到提醒日' || cur === '看診日已過，待更新報到') cur = '';
+
+    if (!cur) return siteTargetJ;
+    if (cur === '已完成看診') return '已完成看診';
+    if (siteTargetJ === '已完成看診') return '已完成看診';
+
+    if (siteTargetJ === '病患需改期') {
+      if (cur === '等待病人回電') return cur;
+      return '病患需改期';
+    }
+    if (siteTargetJ === '已確認回診') {
+      if (cur === '等待病人回電' || cur === '病患需改期') return cur;
+      return '已確認回診';
+    }
+    if (siteTargetJ === '已發送等回覆') {
+      if (cur === '已確認回診' || cur === '病患需改期' || cur === '等待病人回電') return cur;
+      return '已發送等回覆';
+    }
+    // siteTargetJ === '待發送提醒'
+    if (REMINDER_STATUS_OPTIONS.includes(cur)) return cur;
+    return '待發送提醒';
   }
 
   function neutralizeFormulaText(val) {
-    const s = safeTextCell(val);
+    const s = val === null || val === undefined ? '' : String(val);
     return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
   }
 
-  function naturalCompare(a, b) {
-    return String(a || '').localeCompare(String(b || ''), 'zh-Hant', { numeric: true, sensitivity: 'base' });
-  }
-
-  function buildWorkbookPayload(state, options) {
+  /**
+   * Build the privacy-safe incremental sync payload for the 4-tab clinic spreadsheet.
+   * Only contains clinic-facing schedule records (A..L + hidden sync metadata) and dynamic option lists.
+   */
+  function buildIncrementalSyncPayload(state, options) {
     const opts = options || {};
     const now = opts.now instanceof Date ? opts.now : new Date();
     const todayIso = opts.todayIso || toTaipeiDateStr(now);
-    const syncSource = opts.syncSource || '管理系統一鍵同步';
-    const syncedAtLabel = `${toTaipeiDateTimeStr(now)}（${syncSource}）`;
+    const dynamicOptions = buildDynamicOptionLists(state, opts.meta);
 
     const patients = Array.isArray(state?.patients) ? state.patients : [];
     const appointments = Array.isArray(state?.appointments) ? state.appointments : [];
-    const labOrders = Array.isArray(state?.labOrders) ? state.labOrders : [];
 
     const patientById = new Map();
     const patientByName = new Map();
@@ -255,7 +360,6 @@
       return null;
     };
 
-    // Sort appointments chronologically (date ASC, time ASC, id ASC)
     const sortedApps = appointments.slice().sort((a, b) => {
       const da = normalizeDateIso(a.date);
       const db = normalizeDateIso(b.date);
@@ -266,276 +370,87 @@
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
 
-    // Track per-patient appointment stats for Sheet 3
-    const appCountByPatientKey = new Map();
-    const nextAppByPatientKey = new Map();
-    const bumpPatientStat = (pKey, appDateIso, status) => {
-      if (!pKey) return;
-      appCountByPatientKey.set(pKey, (appCountByPatientKey.get(pKey) || 0) + 1);
-      if (appDateIso && appDateIso >= todayIso && status !== '未報到') {
-        const prev = nextAppByPatientKey.get(pKey);
-        if (!prev || appDateIso < prev) nextAppByPatientKey.set(pKey, appDateIso);
-      }
-    };
-
-    // Sheet 2: 約診明細
-    const appointmentRows = sortedApps.map(app => {
-      const p = resolvePatient(app);
-      const dateIso = normalizeDateIso(app.date);
-      const t3Iso = normalizeDateIso(app.t3Date) || subtractDaysIso(dateIso, 3);
-      const start = String(app.time || '').trim();
-      const duration = Number(app.duration) || 60;
-      const end = addMinutesHHMM(start, duration);
-      const chartNo = safeTextCell(p?.chartNo || app.patientChartNo || app.chartNo || '');
-      const phone = safeTextCell(app.phone || app.patientPhone || p?.phone || '');
-      const categories = Array.isArray(app.treatmentCategories) && app.treatmentCategories.length > 0
-        ? app.treatmentCategories.join(', ')
-        : safeTextCell(app.category || '');
-      const items = Array.isArray(app.treatmentItems) && app.treatmentItems.length > 0
-        ? app.treatmentItems.join('、')
-        : safeTextCell(app.procedure || '');
-      const status = safeTextCell(app.status || '已預約');
-      const pid = safeTextCell(app.patientId || p?.id || '');
-
-      bumpPatientStat(pid ? `id:${pid}` : `name:${app.patientName || ''}`, dateIso, status);
-
-      return [
-        dateIso,
-        start,
-        end,
-        duration,
-        chartNo,
-        safeTextCell(app.patientName || p?.name || ''),
-        phone,
-        shortDoctorName(app.doctor),
-        safeTextCell(app.chair || ''),
-        categories,
-        items,
-        status,
-        t3Iso,
-        app.reminderDone ? '是' : '否',
-        formatReminderSentAt(app.reminderSentAt),
-        app.followupDone ? '是' : '',
-        app.rescheduledDone ? '是' : '',
-        safeTextCell(app.notes || ''),
-        pid,
-        safeTextCell(app.id || ''),
-        safeTextCell(app.updatedAt || app.updated_at || '')
-      ];
-    });
-
-    // Sheet 1: 個管排程追蹤表 (group by patient + date)
+    // Group by (patientId || patientName) + '|' + dateIso
     const groups = new Map();
     for (const app of sortedApps) {
       const p = resolvePatient(app);
       const dateIso = normalizeDateIso(app.date);
-      const pid = safeTextCell(app.patientId || p?.id || '');
-      const key = `${pid || safeTextCell(app.patientName)}|${dateIso}`;
-      if (!groups.has(key)) {
-        groups.set(key, { patient: p, dateIso, apps: [] });
+      if (!dateIso) continue;
+      const pid = String(app.patientId || p?.id || '').trim();
+      const syncKey = `${pid || String(app.patientName || '').trim()}|${dateIso}`;
+      if (!groups.has(syncKey)) {
+        groups.set(syncKey, { syncKey, patient: p, dateIso, apps: [] });
       }
-      groups.get(key).apps.push(app);
+      groups.get(syncKey).apps.push(app);
     }
 
-    const trackerRows = Array.from(groups.values()).map(({ patient: p, dateIso, apps }) => {
+    const records = Array.from(groups.values()).map(({ syncKey, patient: p, dateIso, apps }) => {
       const first = apps[0];
       const multi = apps.length > 1;
-      const chartNo = safeTextCell(p?.chartNo || first.patientChartNo || first.chartNo || '');
-      const patientName = safeTextCell(p?.name || first.patientName || '');
-      const plan = formatPlanForChips(p?.consultCategory || (Array.isArray(first.treatmentCategories) ? first.treatmentCategories.join(' / ') : first.category) || '');
-      const leadDocs = shortDoctorList(p?.leadDoctors || p?.doctor || apps.map(a => a.doctor));
-      const dayDocs = shortDoctorList(apps.map(a => a.doctor));
+      const chartNo = String(p?.chartNo || first.patientChartNo || first.chartNo || '').trim();
+      const patientName = String(p?.name || first.patientName || '').trim();
+      const planTags = extractPlanTags(
+        p?.consultCategory,
+        apps.flatMap(a => Array.isArray(a.treatmentCategories) ? a.treatmentCategories : [a.category]),
+        dynamicOptions.planOptions
+      );
+      const leadDocs = shortDoctorList(p?.leadDoctors || p?.doctor || apps.map(a => a.doctor), dynamicOptions.doctorOptions);
+      const dayDocs = shortDoctorList(apps.map(a => a.doctor), dynamicOptions.doctorOptions);
       const slot1 = formatSlotSummary(apps[0], multi);
-      const slot2 = apps.length > 1
+      // Requirement 9: single-doctor appointment uniformly uses '/' in Column H
+      const slot2 = multi
         ? apps.slice(1).map(a => formatSlotSummary(a, true)).join('\n')
-        : '';
-      const t3Iso = normalizeDateIso(first.t3Date) || subtractDaysIso(dateIso, 3);
-      const reminderState = computeTrackerReminderState(apps, dateIso, t3Iso, todayIso);
+        : '/';
+      const siteTargetJ = computeWebsiteTargetJ(apps);
 
       const distinctNotes = [];
       for (const a of apps) {
-        const n = safeTextCell(a.notes).trim();
+        const n = String(a.notes || '').trim();
         if (n && !distinctNotes.includes(n)) distinctNotes.push(n);
       }
-      const notesText = distinctNotes.join(' / ');
-      const phone = safeTextCell(p?.phone || first.phone || first.patientPhone || '');
+      const progressNotes = distinctNotes.join(' / ');
+      const phone = String(p?.phone || first.phone || first.patientPhone || '').trim();
+      const appIds = apps.map(a => String(a.id || '')).filter(Boolean).join(', ');
 
-      const distinctStatuses = [];
-      for (const a of apps) {
-        const st = safeTextCell(a.status || '已預約');
-        if (st && !distinctStatuses.includes(st)) distinctStatuses.push(st);
-      }
-      const statusText = distinctStatuses.join(', ');
-
-      let sentAt = '';
-      for (let i = apps.length - 1; i >= 0; i--) {
-        const formatted = formatReminderSentAt(apps[i].reminderSentAt);
-        if (formatted) { sentAt = formatted; break; }
-      }
-
-      const pid = safeTextCell(first.patientId || p?.id || '');
-      const appIds = apps.map(a => safeTextCell(a.id)).filter(Boolean).join(', ');
-
-      return [
+      return {
+        syncKey,
+        appIds,
         chartNo,
         patientName,
-        plan,
+        planTags,
         leadDocs,
         dateIso,
         dayDocs,
         slot1,
         slot2,
-        t3Iso,
-        reminderState,
-        notesText,
-        phone,
-        statusText,
-        sentAt,
-        pid,
-        appIds
-      ];
+        siteTargetJ,
+        progressNotes,
+        phone
+      };
     });
-
-    // Sheet 3: 個案資料 (natural sort by chartNo ASC, then name ASC)
-    const sortedPatients = patients.slice().sort((a, b) => {
-      const c = naturalCompare(a.chartNo, b.chartNo);
-      return c !== 0 ? c : naturalCompare(a.name, b.name);
-    });
-
-    const patientRows = sortedPatients.map(p => {
-      const pid = safeTextCell(p.id || '');
-      const statKey = pid ? `id:${pid}` : `name:${p.name || ''}`;
-      const projectTotal = Number(p.projectTotal) || 0;
-      const paidAmount = Number(p.paidAmount) || 0;
-      const unpaid = Math.max(0, projectTotal - paidAmount);
-      const allergies = Array.isArray(p.drugAllergies) ? p.drugAllergies.join('、') : safeTextCell(p.drugAllergies);
-      const systemic = Array.isArray(p.systemicDiseases) ? p.systemicDiseases.join('、') : safeTextCell(p.systemicDiseases);
-
-      return [
-        safeTextCell(p.chartNo || ''),
-        safeTextCell(p.name || ''),
-        safeTextCell(p.gender || ''),
-        Number(p.age) || 0,
-        safeTextCell(p.phone || ''),
-        safeTextCell(p.lineId || ''),
-        stripIndexPrefix(p.leadStatus),
-        stripIndexPrefix(p.pipelineStage),
-        safeTextCell(p.consultCategory || ''),
-        shortDoctorName(p.doctor),
-        shortDoctorList(p.leadDoctors || p.doctor),
-        safeTextCell(p.specialNotes || ''),
-        safeTextCell(p.chiefComplaint || ''),
-        safeTextCell(p.consultNotes || ''),
-        allergies,
-        systemic,
-        projectTotal,
-        paidAmount,
-        unpaid,
-        safeTextCell(p.caseManager || ''),
-        nextAppByPatientKey.get(statKey) || '',
-        appCountByPatientKey.get(statKey) || 0,
-        pid,
-        safeTextCell(p.updatedAt || p.updated_at || '')
-      ];
-    });
-
-    // Sheet 4: 技工工件 (sentDate DESC, then expectedDate DESC)
-    const sortedLabs = labOrders.slice().sort((a, b) => {
-      const sa = normalizeDateIso(a.sentDate);
-      const sb = normalizeDateIso(b.sentDate);
-      if (sa !== sb) return sb.localeCompare(sa);
-      return String(b.orderNo || b.id || '').localeCompare(String(a.orderNo || a.id || ''));
-    });
-
-    const labRows = sortedLabs.map(o => [
-      safeTextCell(o.orderNo || ''),
-      safeTextCell(o.patientName || ''),
-      safeTextCell(o.tooth || o.toothPositions || ''),
-      safeTextCell(o.itemType || ''),
-      safeTextCell(o.labName || ''),
-      normalizeDateIso(o.sentDate),
-      normalizeDateIso(o.expectedDate),
-      normalizeDateIso(o.appointmentDate),
-      safeTextCell(o.status || ''),
-      Number(o.cost) || 0,
-      safeTextCell(o.notes || ''),
-      safeTextCell(o.id || ''),
-      safeTextCell(o.updatedAt || o.updated_at || '')
-    ]);
-
-    // Sheet 5: 同步資訊
-    const syncInfoRows = [
-      ['上次同步成功', syncedAtLabel],
-      ['上次同步錯誤', safeTextCell(opts.lastError || '')],
-      ['資料來源', '個案管理系統（Supabase 雲端資料庫）'],
-      ['個案數', String(patients.length)],
-      ['約診筆數', String(appointments.length)],
-      ['技工工單數', String(labOrders.length)],
-      ['同步方式', '系統 → 試算表單向同步；每次整頁覆寫'],
-      ['顏色說明', '橘底＝已到 T-3 提醒啟動日且尚未「已確認回診／已完成看診」（含待發送提醒、等待病人回電、病患須需改期）；灰字＝已過去且已完成／已確認之歷史約診；C/D/F/J 欄保留原始彩色膠囊下拉選單'],
-      ['注意', '要修改資料請到管理系統。直接在試算表修改，下次同步會被覆蓋。']
-    ];
 
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       syncedAt: now.toISOString(),
       todayIso,
+      options: dynamicOptions,
       counts: {
-        tracker: trackerRows.length,
-        appointments: appointmentRows.length,
-        patients: patientRows.length,
-        labs: labRows.length
+        records: records.length,
+        patients: patients.length,
+        appointments: appointments.length
       },
-      sheets: {
-        tracker: {
-          name: SHEET_NAMES.tracker,
-          headers: HEADERS.tracker,
-          dateCols: [4, 8],
-          numberCols: [],
-          hiddenCols: [14, 15],
-          rows: trackerRows
-        },
-        appointments: {
-          name: SHEET_NAMES.appointments,
-          headers: HEADERS.appointments,
-          dateCols: [0, 12],
-          numberCols: [3],
-          hiddenCols: [18, 19, 20],
-          rows: appointmentRows
-        },
-        patients: {
-          name: SHEET_NAMES.patients,
-          headers: HEADERS.patients,
-          dateCols: [20],
-          numberCols: [3, 16, 17, 18, 21],
-          hiddenCols: [22, 23],
-          rows: patientRows
-        },
-        labs: {
-          name: SHEET_NAMES.labs,
-          headers: HEADERS.labs,
-          dateCols: [5, 6, 7],
-          numberCols: [9],
-          hiddenCols: [11, 12],
-          rows: labRows
-        },
-        syncInfo: {
-          name: SHEET_NAMES.syncInfo,
-          headers: HEADERS.syncInfo,
-          dateCols: [],
-          numberCols: [],
-          hiddenCols: [],
-          rows: syncInfoRows
-        }
-      }
+      records
     };
   }
 
   const api = {
     DEFAULT_TEST_SPREADSHEET_ID,
     DEFAULT_TEST_SPREADSHEET_URL,
-    HEADERS,
     SHEET_NAMES,
+    VISIBLE_HEADERS,
+    DEFAULT_PLAN_OPTIONS,
+    DEFAULT_DOCTOR_OPTIONS,
+    REMINDER_STATUS_OPTIONS,
     toTaipeiDateStr,
     toTaipeiDateTimeStr,
     normalizeDateIso,
@@ -543,12 +458,15 @@
     addMinutesHHMM,
     shortDoctorName,
     shortDoctorList,
-    stripIndexPrefix,
-    formatReminderSentAt,
-    formatPlanForChips,
-    computeTrackerReminderState,
+    buildDynamicOptionLists,
+    extractPlanTags,
+    formatSlotSummary,
+    computeWebsiteTargetJ,
+    mergeReminderStatusJ,
     neutralizeFormulaText,
-    buildWorkbookPayload
+    buildIncrementalSyncPayload,
+    // Alias for backward compatibility with older call sites
+    buildWorkbookPayload: buildIncrementalSyncPayload
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
