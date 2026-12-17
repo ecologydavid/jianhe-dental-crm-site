@@ -263,66 +263,97 @@
   }
 
   /**
-   * Compute target Column J status strictly from website state:
-   * - followupDone (後續預約按「標記已處理」) => 已完成看診
-   * - status === '未報到' => 病患需改期
-   * - status === '已報到' => 已確認回診
-   * - reminderDone (T-3 按已發送) => 已發送等回覆
-   * - default (已預約 + T-3 未發) => 待發送提醒
+   * Compute canonical 6-level website state (stored in hidden Column AB `siteState`):
+   * - 'followup_done' : 後續預約按「標記已處理」 => 已完成看診
+   * - 'no_show'       : 網站點「未報到」 => 病患需改期
+   * - 'checked_in'    : 網站點「已報到」 => 已確認回診
+   * - 'confirmed'     : 網站點「已確認」 => 已確認回診
+   * - 'reminded'      : 已預約 + T-3 已發送 => 已發送等回覆
+   * - 'booked'        : 已預約 + T-3 未發 => 待發送提醒
    */
+  function computeWebsiteSiteState(groupApps) {
+    if (!Array.isArray(groupApps) || groupApps.length === 0) return 'booked';
+    if (groupApps.every(a => Boolean(a.followupDone))) return 'followup_done';
+    if (groupApps.some(a => a.status === '未報到' || a.status === '未到')) return 'no_show';
+    if (groupApps.every(a => ['已報到', '看診中', '已完成'].includes(a.status))) return 'checked_in';
+    if (groupApps.some(a => a.status === '已確認' || ['已報到', '看診中', '已完成'].includes(a.status))) return 'confirmed';
+    if (groupApps.some(a => Boolean(a.reminderDone))) return 'reminded';
+    return 'booked';
+  }
+
+  function siteStateToTargetJ(siteState) {
+    switch (siteState) {
+      case 'followup_done': return '已完成看診';
+      case 'no_show': return '病患需改期';
+      case 'checked_in':
+      case 'confirmed': return '已確認回診';
+      case 'reminded': return '已發送等回覆';
+      case 'booked':
+      default: return '待發送提醒';
+    }
+  }
+
   function computeWebsiteTargetJ(groupApps) {
-    if (!Array.isArray(groupApps) || groupApps.length === 0) return '待發送提醒';
-    if (groupApps.every(a => Boolean(a.followupDone))) {
-      return '已完成看診';
-    }
-    if (groupApps.some(a => a.status === '未報到')) {
-      return '病患需改期';
-    }
-    if (groupApps.every(a => a.status === '已報到')) {
-      return '已確認回診';
-    }
-    if (groupApps.some(a => Boolean(a.reminderDone))) {
-      return '已發送等回覆';
-    }
-    return '待發送提醒';
+    return siteStateToTargetJ(computeWebsiteSiteState(groupApps));
+  }
+
+  function normalizePrevSiteState(prevSiteState, newSiteState) {
+    const prev = String(prevSiteState || '').trim();
+    if (!prev) return '';
+    // Map legacy Chinese AB values (from v2.0) cleanly so upgrade never causes false overwrites
+    if (prev === '待發送提醒') return 'booked';
+    if (prev === '已發送等回覆') return 'reminded';
+    if (prev === '已確認回診') return (newSiteState === 'confirmed' || newSiteState === 'checked_in') ? newSiteState : 'checked_in';
+    if (prev === '病患需改期' || prev === '病患須需改期') return 'no_show';
+    if (prev === '已完成看診') return 'followup_done';
+    return prev;
   }
 
   /**
-   * Merge website target J with existing Sheet J while protecting manual Sheet edits:
-   * - Manual '已完成看診' on Sheet is NEVER overwritten.
-   * - Website '已完成看診' (標記已處理) closes & archives the row.
-   * - Website '病患需改期' (未報到) preserves manual '等待病人回電' / '已完成看診'.
-   * - Website '已確認回診' (已報到) preserves manual '等待病人回電' / '病患需改期' / '已完成看診'.
-   * - Website '已發送等回覆' (T-3 已發送) preserves manual '已確認回診' / '病患需改期' / '等待病人回電' / '已完成看診'.
-   * - Website '待發送提醒' preserves any non-default manual Sheet status.
+   * Event-driven Column J merge using hidden Column AB (`siteState`):
+   * 1. If `newSiteState === prevSiteState` (no new website action), NEVER touch Sheet's J column!
+   * 2. If Sheet's J is already '已完成看診', NEVER overwrite it!
+   * 3. Only when `newSiteState !== prevSiteState` (website action occurred):
+   *    - followup_done => 已完成看診
+   *    - no_show       => 病患需改期
+   *    - checked_in    => 已確認回診
+   *    - confirmed     => 已確認回診
+   *    - reminded      => 已發送等回覆 (only if Sheet J is currently 待發送提醒)
+   *    - booked        => preserve manual non-default Sheet J
+   *
+   * Also supports 2-arg legacy signature `(currentSheetJ, siteTargetJ)` for backward compatibility.
    */
-  function mergeReminderStatusJ(currentSheetJ, siteTargetJ) {
+  function resolveNextReminderStatusJ(currentSheetJ, prevSiteState, newSiteState) {
     let cur = String(currentSheetJ || '').trim();
-    // Normalize legacy typo or obsolete labels
     if (cur === '病患須需改期' || cur === '已改約') cur = '病患需改期';
     if (cur === '未報到，待聯繫') cur = '等待病人回電';
     if (cur === '已發送提醒') cur = '已發送等回覆';
     if (cur === '未到提醒日' || cur === '看診日已過，待更新報到') cur = '';
 
-    if (!cur) return siteTargetJ;
+    const targetJ = siteStateToTargetJ(newSiteState);
+    if (!cur) return targetJ;
     if (cur === '已完成看診') return '已完成看診';
-    if (siteTargetJ === '已完成看診') return '已完成看診';
 
-    if (siteTargetJ === '病患需改期') {
-      if (cur === '等待病人回電') return cur;
-      return '病患需改期';
+    const prevNorm = normalizePrevSiteState(prevSiteState, newSiteState);
+    // Rule 1: Website had NO new action -> strictly preserve Sheet's J value!
+    if (prevNorm && prevNorm === newSiteState) {
+      return cur;
     }
-    if (siteTargetJ === '已確認回診') {
-      if (cur === '等待病人回電' || cur === '病患需改期') return cur;
-      return '已確認回診';
+
+    // Rule 2: Website just had a new state transition
+    if (newSiteState === 'followup_done') return '已完成看診';
+    if (newSiteState === 'no_show') return '病患需改期';
+    if (newSiteState === 'checked_in' || newSiteState === 'confirmed') return '已確認回診';
+    if (newSiteState === 'reminded') {
+      return cur === '待發送提醒' ? '已發送等回覆' : cur;
     }
-    if (siteTargetJ === '已發送等回覆') {
-      if (cur === '已確認回診' || cur === '病患需改期' || cur === '等待病人回電') return cur;
-      return '已發送等回覆';
-    }
-    // siteTargetJ === '待發送提醒'
-    if (REMINDER_STATUS_OPTIONS.includes(cur)) return cur;
-    return '待發送提醒';
+    // newSiteState === 'booked'
+    return REMINDER_STATUS_OPTIONS.includes(cur) ? cur : '待發送提醒';
+  }
+
+  function mergeReminderStatusJ(currentSheetJ, siteTargetJ) {
+    const state = normalizePrevSiteState(siteTargetJ, '');
+    return resolveNextReminderStatusJ(currentSheetJ, '', state || 'booked');
   }
 
   function neutralizeFormulaText(val) {
@@ -401,7 +432,8 @@
       const slot2 = multi
         ? apps.slice(1).map(a => formatSlotSummary(a, true)).join('\n')
         : '/';
-      const siteTargetJ = computeWebsiteTargetJ(apps);
+      const siteState = computeWebsiteSiteState(apps);
+      const siteTargetJ = siteStateToTargetJ(siteState);
 
       const distinctNotes = [];
       for (const a of apps) {
@@ -423,6 +455,7 @@
         dayDocs,
         slot1,
         slot2,
+        siteState,
         siteTargetJ,
         progressNotes,
         phone
@@ -461,7 +494,10 @@
     buildDynamicOptionLists,
     extractPlanTags,
     formatSlotSummary,
+    computeWebsiteSiteState,
+    siteStateToTargetJ,
     computeWebsiteTargetJ,
+    resolveNextReminderStatusJ,
     mergeReminderStatusJ,
     neutralizeFormulaText,
     buildIncrementalSyncPayload,
