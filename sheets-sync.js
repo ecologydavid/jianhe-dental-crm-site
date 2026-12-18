@@ -356,6 +356,32 @@
     return resolveNextReminderStatusJ(currentSheetJ, '', state || 'booked');
   }
 
+  /**
+   * Event-driven Column K (特殊叮嚀/目前進度) protection using hidden Column AC (`siteNotes`):
+   * - Encodes website notes with a 'v1:' prefix so empty notes ('v1:') are distinguished from uninitialized legacy cells ('').
+   * - If `newToken === prevSiteNotesToken` (website notes did not change), NEVER touch Sheet's K column!
+   * - If legacy cell has empty AC (`''`) and Sheet already has text in K, preserve Sheet's K and initialize AC silently.
+   * - Only when website notes actually changed (`newToken !== prevSiteNotesToken`) does it overwrite Sheet's K column.
+   */
+  function encodeSiteNotesToken(notes) {
+    return 'v1:' + String(notes || '').trim();
+  }
+
+  function resolveNextProgressNotes(currentSheetK, prevSiteNotesToken, newWebsiteNotes) {
+    const curK = String(currentSheetK || '').trim();
+    const prevToken = String(prevSiteNotesToken || '').trim();
+    const newNotes = String(newWebsiteNotes || '').trim();
+    const newToken = encodeSiteNotesToken(newNotes);
+
+    if (!prevToken) {
+      return curK || newNotes;
+    }
+    if (prevToken === newToken) {
+      return curK;
+    }
+    return newNotes;
+  }
+
   function neutralizeFormulaText(val) {
     const s = val === null || val === undefined ? '' : String(val);
     return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
@@ -499,6 +525,8 @@
     computeWebsiteTargetJ,
     resolveNextReminderStatusJ,
     mergeReminderStatusJ,
+    encodeSiteNotesToken,
+    resolveNextProgressNotes,
     neutralizeFormulaText,
     buildIncrementalSyncPayload,
     // Alias for backward compatibility with older call sites
